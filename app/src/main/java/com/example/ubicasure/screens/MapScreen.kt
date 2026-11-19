@@ -36,6 +36,7 @@ import com.example.ubicasure.models.Station
 import com.example.ubicasure.viewModels.AlertSendState
 import com.example.ubicasure.viewModels.MapViewModel
 import com.example.ubicasure.viewModels.SettingsViewModel
+import com.example.ubicasure.viewModels.TrackingViewModel
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
@@ -67,7 +68,10 @@ fun MapScreen(
         onDispose { locationToken.cancel() }
     }
 
+    val trackingModel: TrackingViewModel = viewModel(key = "tracking_$usuario")
     val viewModel: MapViewModel = viewModel()
+    val tracking by trackingModel.state.collectAsState()
+    val stationsLoadVersion by viewModel.stationsLoadVersion.collectAsState()
     val estaciones by viewModel.stations.collectAsState()
     val cargando by viewModel.isLoading.collectAsState()
     val stationsError by viewModel.stationsError.collectAsState()
@@ -80,17 +84,29 @@ fun MapScreen(
     var locating by remember { mutableStateOf(false) }
     val locationPermissionState = rememberPermissionState(Manifest.permission.ACCESS_FINE_LOCATION)
 
+    ObserveTrackingMap(trackingModel, navController, stationsLoadVersion,
+        hasOwnLocation = lastKnownLocation != null, hasLocationPermission = locationPermissionState.status.isGranted)
+    var focusedTrackingId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tracking.selected?.trackingId, tracking.location) {
+        val position = tracking.location
+        if (position == null) focusedTrackingId = null
+        else if (focusedTrackingId != tracking.selected?.trackingId) {
+            cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(LatLng(position.latitude, position.longitude), 16f))
+            focusedTrackingId = tracking.selected?.trackingId
+        }
+    }
+
     val pickAlertImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) selectedImage = uri.toString()
     }
 
-    fun centerOnLocation(latitude: Double, longitude: Double) {
+    fun centerOnLocation(latitude: Double, longitude: Double, automatic: Boolean = false) {
         val location = LatLng(latitude, longitude)
         lastKnownLocation = location
-        cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(location, 16f))
+        if (!automatic || tracking.location == null) cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(location, 16f))
     }
 
-    fun requestCurrentLocation() {
+    fun requestCurrentLocation(automatic: Boolean = false) {
         if (!locationPermissionState.status.isGranted) {
             locationPermissionState.launchPermissionRequest()
             return
@@ -101,7 +117,7 @@ fun MapScreen(
             .addOnSuccessListener { location ->
                 locating = false
                 if (location != null) {
-                    centerOnLocation(location.latitude, location.longitude)
+                    centerOnLocation(location.latitude, location.longitude, automatic)
                 } else {
                     Toast.makeText(context, "No se pudo obtener tu ubicación. Revisa que esté activada.", Toast.LENGTH_LONG).show()
                 }
@@ -119,9 +135,9 @@ fun MapScreen(
     LaunchedEffect(locationPermissionState.status.isGranted) {
         if (locationPermissionState.status.isGranted) {
             fusedLocationClient.lastLocation.addOnSuccessListener { location ->
-                if (location != null) centerOnLocation(location.latitude, location.longitude)
-                else requestCurrentLocation()
-            }.addOnFailureListener { requestCurrentLocation() }
+                if (location != null) centerOnLocation(location.latitude, location.longitude, automatic = true)
+                else requestCurrentLocation(automatic = true)
+            }.addOnFailureListener { requestCurrentLocation(automatic = true) }
         }
     }
 
@@ -146,11 +162,11 @@ fun MapScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (locationPermissionState.status.isGranted) {
+        if (locationPermissionState.status.isGranted || tracking.selected != null) {
             GoogleMap(
                 modifier = Modifier.fillMaxSize(),
                 cameraPositionState = cameraPositionState,
-                properties = MapProperties(isMyLocationEnabled = true),
+                properties = MapProperties(isMyLocationEnabled = locationPermissionState.status.isGranted),
                 uiSettings = MapUiSettings(zoomControlsEnabled = false, myLocationButtonEnabled = false)
             ) {
                 val fireIcon = remember {
@@ -177,6 +193,9 @@ fun MapScreen(
                         }
                     )
                 }
+                val memberLocation = tracking.location
+                val member = tracking.selected
+                if (memberLocation != null && member != null) TrackingMemberMarker(member, memberLocation)
             }
         } else {
             Box(
@@ -208,7 +227,8 @@ fun MapScreen(
         Box(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             Column(
                 modifier = Modifier.align(Alignment.TopEnd)
-                    .padding(top = 16.dp, end = 16.dp, bottom = 112.dp)
+                    .padding(top = 16.dp, end = 16.dp,
+                        bottom = if (tracking.selected != null || tracking.available.isNotEmpty() || tracking.discoveryError != null) 380.dp else 112.dp)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -228,21 +248,37 @@ fun MapScreen(
                 }
             }
 
-            Button(
-                onClick = {
-                    viewModel.clearAlertResult()
-                    showDialogAlert = true
-                },
-                enabled = alertState !is AlertSendState.Sending,
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)
-                    .padding(horizontal = 24.dp, vertical = 24.dp).heightIn(min = 56.dp),
-                shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.Red,
-                contentColor = Color.White
-            )
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Enviar alerta", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                TrackingMapPanel(
+                    state = tracking,
+                    onWatch = trackingModel::watch,
+                    onStop = trackingModel::stopWatching,
+                    onRefresh = trackingModel::refresh,
+                    onCenter = {
+                        tracking.location?.let {
+                            cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 16f))
+                        }
+                    }
+                )
+                Button(
+                    onClick = {
+                        viewModel.clearAlertResult()
+                        showDialogAlert = true
+                    },
+                    enabled = alertState !is AlertSendState.Sending,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.Red,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Enviar alerta", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 

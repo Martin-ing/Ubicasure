@@ -4,7 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
-/** El contrato interno de analysis queda pendiente; se conserva sin convertirlo. */
+/** Respuesta de POST /alerts. Conserva el JSON y expone los resultados por imagen. */
 data class AlertResponse(
     val message: String? = null,
     val alertId: Long? = null,
@@ -15,6 +15,9 @@ data class AlertResponse(
 ) {
     val hasAnalysis: Boolean
         get() = analysis.hasContent()
+
+    val imageAnalyses: List<ImageAnalysisResult>
+        get() = ImageAnalysisParser.parse(analysis, images, imageWasAttached)
 }
 
 private fun JsonElement?.hasContent(): Boolean = when {

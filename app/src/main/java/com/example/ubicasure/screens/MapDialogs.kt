@@ -239,31 +239,32 @@ internal fun SendAlertDialog(
 
 @Composable
 internal fun AlertResultDialog(response: AlertResponse, onDismiss: () -> Unit) {
-    val showAnalysis = response.imageWasAttached && response.hasAnalysis
+    val showAnalysis = response.imageWasAttached || response.images.isNotEmpty() || response.hasAnalysis
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         icon = { DialogIcon(if (showAnalysis) Icons.Default.ImageSearch else Icons.Default.CheckCircle) },
-        title = { Text(if (showAnalysis) "Análisis de la imagen" else "Alerta enviada", fontWeight = FontWeight.Bold) },
+        title = { Text(if (showAnalysis) "Resultado del análisis" else "Alerta enviada", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text("Tu alerta fue registrada correctamente.")
+                response.alertId?.let {
+                    Text("Alerta #$it", style = MaterialTheme.typography.labelMedium)
+                }
                 when {
                     !response.responseWasReadable -> Text(
                         "No pudimos leer el detalle de la respuesta. No es necesario volver a enviar la alerta."
                     )
                     showAnalysis -> {
                         Text(
-                            "Hemos detectado lo siguiente en el análisis de la imagen enviada",
-                            fontWeight = FontWeight.SemiBold
+                            "Los porcentajes indican la confianza de la IA en cada detección.",
+                            style = MaterialTheme.typography.bodySmall
                         )
-                        // TODO: dibujar aquí los hallazgos de response.analysis
-                        // cuando el backend defina su contrato. No asumir etiquetas,
-                        // porcentajes ni que una respuesta vacía significa ausencia de riesgo.
+                        AlertAnalysisContent(response)
                     }
-                    response.imageWasAttached -> Text(
-                        "No recibimos un resultado de análisis para la imagen. Tu alerta ya está registrada."
-                    )
                 }
             }
         },

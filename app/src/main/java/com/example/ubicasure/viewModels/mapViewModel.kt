@@ -101,6 +101,9 @@ class MapViewModel : ViewModel() {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
 
+    private val _stationsLoadVersion = MutableStateFlow(0)
+    val stationsLoadVersion: StateFlow<Int> = _stationsLoadVersion
+
     private val _stationsError = MutableStateFlow<String?>(null)
     val stationsError: StateFlow<String?> = _stationsError
 
@@ -115,6 +118,7 @@ class MapViewModel : ViewModel() {
                 _stationsError.value = "No se pudieron cargar las estaciones. Revisa tu conexión."
             } finally {
                 _isLoading.value = false
+                _stationsLoadVersion.value += 1
             }
         }
     }

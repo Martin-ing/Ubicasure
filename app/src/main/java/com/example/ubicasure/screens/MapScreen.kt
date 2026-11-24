@@ -32,8 +32,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.example.ubicasure.R
-import com.example.ubicasure.models.Station
 import com.example.ubicasure.viewModels.AlertSendState
+import com.example.ubicasure.viewModels.formatAlertCooldown
 import com.example.ubicasure.viewModels.MapViewModel
 import com.example.ubicasure.viewModels.SettingsViewModel
 import com.example.ubicasure.viewModels.TrackingViewModel
@@ -76,10 +76,14 @@ fun MapScreen(
     val cargando by viewModel.isLoading.collectAsState()
     val stationsError by viewModel.stationsError.collectAsState()
     val alertState by viewModel.alertState.collectAsState()
+    val cooldownRemaining by viewModel.alertCooldownRemaining.collectAsState()
+    val lastAlertResult by viewModel.lastAlertResult.collectAsState()
+    val stationDetails by viewModel.stationDetails.collectAsState()
     val searchRadius by settingsViewModel.searchRadius.collectAsState()
     var showDialogAlert by rememberSaveable { mutableStateOf(false) }
     var selectedImage by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedStation by remember { mutableStateOf<Station?>(null) }
+    var showAlertFollowup by rememberSaveable { mutableStateOf(false) }
+    var followupTab by rememberSaveable { mutableStateOf(0) }
     var lastKnownLocation by remember { mutableStateOf<LatLng?>(null) }
     var locating by remember { mutableStateOf(false) }
     val locationPermissionState = rememberPermissionState(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -129,6 +133,7 @@ fun MapScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.refreshAlertCooldown()
         if (!locationPermissionState.status.isGranted) locationPermissionState.launchPermissionRequest()
     }
 
@@ -151,6 +156,8 @@ fun MapScreen(
         if (alertState is AlertSendState.Success) {
             showDialogAlert = false
             selectedImage = null
+            followupTab = 1
+            showAlertFollowup = true
         }
     }
 
@@ -188,7 +195,7 @@ fun MapScreen(
                         snippet = estacion.address,
                         icon = if (estacion.type.equals("police", ignoreCase = true)) policeIcon else fireIcon,
                         onClick = {
-                            selectedStation = estacion
+                            viewModel.selectStation(estacion)
                             true
                         }
                     )
@@ -228,7 +235,7 @@ fun MapScreen(
             Column(
                 modifier = Modifier.align(Alignment.TopEnd)
                     .padding(top = 16.dp, end = 16.dp,
-                        bottom = if (tracking.selected != null || tracking.available.isNotEmpty() || tracking.discoveryError != null) 380.dp else 112.dp)
+                        bottom = 176.dp)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -253,53 +260,60 @@ fun MapScreen(
                     .padding(horizontal = 24.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                TrackingMapPanel(
-                    state = tracking,
-                    onWatch = trackingModel::watch,
-                    onStop = trackingModel::stopWatching,
-                    onRefresh = trackingModel::refresh,
-                    onCenter = {
-                        tracking.location?.let {
-                            cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 16f))
-                        }
-                    }
-                )
+                FilledTonalButton(
+                    onClick = {
+                        followupTab = if (tracking.selected != null || tracking.available.isNotEmpty()) 0 else 1
+                        showAlertFollowup = true
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Ver seguimiento de la alerta")
+                }
                 Button(
                     onClick = {
                         viewModel.clearAlertResult()
+                        showAlertFollowup = false
                         showDialogAlert = true
                     },
-                    enabled = alertState !is AlertSendState.Sending,
+                    enabled = alertState !is AlertSendState.Sending && cooldownRemaining <= 0L,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.Red,
-                        contentColor = Color.White
+                        contentColor = Color.White,
+                        disabledContainerColor = Color(0xFF8F4C4C),
+                        disabledContentColor = Color.White
                     )
                 ) {
-                    Text("Enviar alerta", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (cooldownRemaining > 0L) "Enviar alerta (${formatAlertCooldown(cooldownRemaining)})"
+                        else "Enviar alerta",
+                        fontSize = 18.sp, fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
 
-        selectedStation?.let { station ->
-            StationDetailsDialog(
-                station = station,
-                onDismiss = { selectedStation = null },
-                onStartChat = {
-                    viewModel.createChat(
-                        sender = usuario,
-                        receiver = station.name,
-                        navController = navController,
-                        onSuccess = { selectedStation = null },
-                        onError = { error ->
-                            selectedStation = null
-                            Toast.makeText(context, error, Toast.LENGTH_LONG).show()
-                        }
-                    )
-                }
-            )
-        }
+        StationDetailsDialog(
+            state = stationDetails,
+            onDismiss = viewModel::dismissStationDetails,
+            onRetry = viewModel::retryStationDetails,
+            onStartChat = { station ->
+                viewModel.createChat(
+                    sender = usuario,
+                    receiver = station.name,
+                    navController = navController,
+                    onSuccess = viewModel::dismissStationDetails,
+                    onError = { error ->
+                        viewModel.dismissStationDetails()
+                        Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        )
 
         if (alertState !is AlertSendState.Success &&
             (showDialogAlert || alertState is AlertSendState.Sending || alertState is AlertSendState.Error)) {
@@ -307,6 +321,7 @@ fun MapScreen(
                 selectedImage = selectedImage,
                 state = alertState,
                 locationAvailable = locationPermissionState.status.isGranted && lastKnownLocation != null,
+                cooldownRemainingMillis = cooldownRemaining,
                 onPickImage = {
                     try {
                         pickAlertImage.launch("image/*")
@@ -328,12 +343,33 @@ fun MapScreen(
             )
         }
 
-        (alertState as? AlertSendState.Success)?.let { result ->
-            AlertResultDialog(result.response, onDismiss = {
-                showDialogAlert = false
-                selectedImage = null
-                viewModel.clearAlertResult()
-            })
+        if (showAlertFollowup) {
+            AlertFollowupDialog(
+                tracking = tracking,
+                result = lastAlertResult,
+                initialTab = followupTab,
+                justSent = alertState is AlertSendState.Success,
+                onDismiss = {
+                    showAlertFollowup = false
+                    showDialogAlert = false
+                    selectedImage = null
+                    viewModel.clearAlertResult()
+                },
+                onWatch = { trackingId ->
+                    trackingModel.watch(trackingId)
+                    showAlertFollowup = false
+                    viewModel.clearAlertResult()
+                },
+                onStop = trackingModel::stopWatching,
+                onRefresh = trackingModel::refresh,
+                onCenter = {
+                    tracking.location?.let {
+                        cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 16f))
+                    }
+                    showAlertFollowup = false
+                    viewModel.clearAlertResult()
+                }
+            )
         }
     }
 }

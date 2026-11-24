@@ -2,22 +2,20 @@ package com.example.ubicasure.api
 
 import com.example.ubicasure.models.AlertResponse
 import com.example.ubicasure.models.AlertResponseParser
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
+import com.example.ubicasure.models.AlertAnalysisResponse
+import com.example.ubicasure.models.AlertAnalysisResponseParser
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
-import okhttp3.Response
+import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 data class AlertImageAttachment(val file: File, val mimeType: String)
 
@@ -73,36 +71,34 @@ class AlertsRepository(
             .post(singleAttemptBody)
             .build()
 
-        return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(e)
-                }
+        val response = client.newCall(request).awaitTextResponse()
+        if (!response.isSuccessful) throw AlertHttpException(response.code)
+        // Un 2xx ya confirmó el registro, aunque se interrumpa el cuerpo.
+        return AlertResponseParser.parse(response.body, image != null)
+    }
 
-                override fun onResponse(call: Call, response: Response) {
-                    // Leer/cerrar la respuesta en el hilo de OkHttp, no en la UI.
-                    val result = runCatching {
-                        response.use {
-                            if (!it.isSuccessful) throw AlertHttpException(it.code)
-                            val body = try {
-                                it.body?.string().orEmpty()
-                            } catch (_: IOException) {
-                                // Ya llegó un 2xx: la alerta fue aceptada.
-                                ""
-                            }
-                            AlertResponseParser.parse(body, image != null)
-                        }
-                    }
-                    if (continuation.isActive) {
-                        result.fold(
-                            onSuccess = { continuation.resume(it) },
-                            onFailure = { continuation.resumeWithException(it) }
-                        )
-                    }
-                }
-            })
+    suspend fun analyzeAlert(authorization: String, alertId: Long): AlertAnalysisResponse {
+        require(alertId > 0)
+        val payload = "{}".toRequestBody("application/json".toMediaType())
+        val oneShotBody = object : RequestBody() {
+            override fun contentType() = payload.contentType()
+            override fun contentLength() = payload.contentLength()
+            override fun writeTo(sink: BufferedSink) = payload.writeTo(sink)
+            // El endpoint también solicita notificaciones. No repetir el POST.
+            override fun isOneShot() = true
         }
+        val url = endpoint.toHttpUrl().newBuilder().addPathSegment(alertId.toString())
+            .addPathSegment("analyze").build()
+        val request = Request.Builder().url(url).header("Authorization", authorization)
+            .post(oneShotBody).build()
+        val response = client.newCall(request).awaitTextResponse()
+        // El backend devuelve 502 con analysis, errors, tips y notification si fallan todas las imágenes.
+        if (!response.isSuccessful && response.code != 502) throw AlertHttpException(response.code)
+        val result = AlertAnalysisResponseParser.parse(response.body, response.code)
+        if (!response.bodyWasReadable || !result.responseWasReadable || result.alertId != alertId) {
+            if (!response.isSuccessful) throw AlertHttpException(response.code)
+            throw IOException("No se pudo leer el resultado del análisis de esta alerta.")
+        }
+        return result
     }
 }

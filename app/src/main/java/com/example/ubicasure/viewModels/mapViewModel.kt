@@ -1,9 +1,11 @@
 package com.example.ubicasure.viewModels
 
+import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.net.Uri
 import android.webkit.MimeTypeMap
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import com.example.ubicasure.models.Station
@@ -11,15 +13,16 @@ import com.example.ubicasure.auth.FirebaseTokenProvider
 import com.example.ubicasure.api.AlertHttpException
 import com.example.ubicasure.api.AlertImageAttachment
 import com.example.ubicasure.api.AlertsRepository
+import com.example.ubicasure.api.StationRepository
+import com.example.ubicasure.api.SharedPreferencesAlertCooldownStore
+import com.google.firebase.auth.FirebaseAuth
 import com.example.ubicasure.models.AlertResponse
-import com.example.ubicasure.models.StationsResponse
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import okhttp3.*
 import retrofit2.Retrofit
@@ -51,39 +54,46 @@ data class ChatResponse(
     val users: List<String>
 )
 
-class StationRepository {
-    private val client = OkHttpClient()
+class MapViewModel(application: Application) : AndroidViewModel(application) {
 
-    suspend fun getStations(lat: Double, lon: Double, searchRadius: Int): List<Station> {
-        return withContext(Dispatchers.IO) {
-            val url =
-                "https://ubicasure-back-402661808663.us-central1.run.app/stations?guatemalaCityLocation=$lat,$lon&searchRadius=$searchRadius"
-
-            val request = Request.Builder().url(url).build()
-            val body = client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                response.body?.string().orEmpty()
-            }
-
-            val moshi = Moshi.Builder()
-                .add(KotlinJsonAdapterFactory())
-                .build()
-            val adapter = moshi.adapter(StationsResponse::class.java)
-            val stationsResponse = adapter.fromJson(body)
-
-            val estaciones = mutableListOf<Station>()
-            stationsResponse?.fire_stations?.let { estaciones.addAll(it) }
-            stationsResponse?.police_stations?.let { estaciones.addAll(it) }
-            estaciones
-        }
+    private val auth = FirebaseAuth.getInstance()
+    private val cooldown = AlertCooldownController(
+        viewModelScope, SharedPreferencesAlertCooldownStore(application),
+        elapsedNow = SystemClock::elapsedRealtime
+    )
+    val alertCooldownRemaining = cooldown.remaining
+    private val cooldownAuthListener = FirebaseAuth.AuthStateListener {
+        cooldown.setUser(it.currentUser?.uid)
     }
-}
 
-class MapViewModel : ViewModel() {
+    init {
+        cooldown.setUser(auth.currentUser?.uid)
+        auth.addAuthStateListener(cooldownAuthListener)
+    }
+
+    fun refreshAlertCooldown() {
+        cooldown.setUser(auth.currentUser?.uid)
+        cooldown.remainingNow()
+    }
+
+    override fun onCleared() {
+        auth.removeAuthStateListener(cooldownAuthListener)
+        super.onCleared()
+    }
 
     private val repository = StationRepository()
     private val client = OkHttpClient()
     private val alertsRepository = AlertsRepository()
+    private val analysisController = AlertAnalysisController(viewModelScope) { alertId ->
+        alertsRepository.analyzeAlert(FirebaseTokenProvider.getAuthorizationHeader(), alertId)
+    }
+    val lastAlertResult = analysisController.state
+    private val detailsController = StationDetailsController(viewModelScope, repository::getDetails)
+    val stationDetails = detailsController.state
+
+    fun selectStation(station: Station) = detailsController.select(station)
+    fun retryStationDetails() = detailsController.retry()
+    fun dismissStationDetails() = detailsController.dismiss()
 
     private val _alertState = MutableStateFlow<AlertSendState>(AlertSendState.Idle)
     val alertState: StateFlow<AlertSendState> = _alertState
@@ -107,8 +117,13 @@ class MapViewModel : ViewModel() {
     private val _stationsError = MutableStateFlow<String?>(null)
     val stationsError: StateFlow<String?> = _stationsError
 
+    private var stationsJob: Job? = null
+    private var stationsGeneration = 0
+
     fun obtenerEstaciones(lat: Double, lon: Double, searchRadius: Int) {
-        viewModelScope.launch {
+        stationsJob?.cancel()
+        val current = ++stationsGeneration
+        stationsJob = viewModelScope.launch {
             _isLoading.value = true
             try {
                 _stations.value = repository.getStations(lat, lon, searchRadius)
@@ -117,8 +132,10 @@ class MapViewModel : ViewModel() {
             } catch (_: Exception) {
                 _stationsError.value = "No se pudieron cargar las estaciones. Revisa tu conexión."
             } finally {
-                _isLoading.value = false
-                _stationsLoadVersion.value += 1
+                if (current == stationsGeneration) {
+                    _isLoading.value = false
+                    _stationsLoadVersion.value += 1
+                }
             }
         }
     }
@@ -131,6 +148,16 @@ class MapViewModel : ViewModel() {
         // Bloquear pulsaciones dobles antes de lanzar la corrutina.
         if (_alertState.value is AlertSendState.Sending ||
             _alertState.value is AlertSendState.Success) return
+
+        val senderUid = auth.currentUser?.uid
+        cooldown.setUser(senderUid)
+        val remaining = cooldown.remainingNow()
+        if (remaining > 0L) {
+            _alertState.value = AlertSendState.Error(
+                "Puedes enviar otra alerta en ${formatAlertCooldown(remaining)}."
+            )
+            return
+        }
 
         if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
             _alertState.value = AlertSendState.Error("No hay una ubicación válida para enviar la alerta.")
@@ -149,12 +176,14 @@ class MapViewModel : ViewModel() {
                 val authorization = FirebaseTokenProvider.getAuthorizationHeader()
                 requestStarted = true
                 val response = alertsRepository.sendAlert(authorization, lat, lon, attachment)
+                senderUid?.let(cooldown::onAlertAccepted)
                 _alertState.value = AlertSendState.Success(response)
+                analysisController.onAlertRegistered(response)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AlertHttpException) {
-                // El backend inserta antes de terminar el análisis: un 5xx puede
-                // ocurrir después del INSERT. No hacer reintentos automáticos.
+                // Un error posterior al INSERT puede dejar incierto el registro.
+                // El análisis posterior tiene un estado independiente.
                 val uncertain = e.statusCode >= 500 || e.statusCode == 408
                 val message = when (e.statusCode) {
                     401, 403 -> "Tu sesión no es válida. Vuelve a iniciar sesión."

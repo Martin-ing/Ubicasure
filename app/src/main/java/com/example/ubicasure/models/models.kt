@@ -2,11 +2,18 @@ package com.example.ubicasure.models
 
 data class Station(
     val name: String,
-    val address: String,
     val location: Location,
     val type: String,
-    val phone: String?,
-    val opening_hours: List<String>?
+    val place_id: String? = null,
+    val address: String? = null,
+    val phone: String? = null,
+    val opening_hours: List<String>? = null,
+    val international_phone: String? = null,
+    val open_now: Boolean? = null,
+    val website: String? = null,
+    val maps_url: String? = null,
+    val business_status: String? = null,
+    val attributions: List<String> = emptyList()
 )
 
 data class Location(
@@ -15,6 +22,6 @@ data class Location(
 )
 
 data class StationsResponse(
-    val fire_stations: List<Station>,
-    val police_stations: List<Station>
+    val fire_stations: List<Station> = emptyList(),
+    val police_stations: List<Station> = emptyList()
 )

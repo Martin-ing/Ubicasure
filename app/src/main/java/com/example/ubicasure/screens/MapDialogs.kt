@@ -24,19 +24,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.rememberAsyncImagePainter
-import com.example.ubicasure.models.AlertResponse
 import com.example.ubicasure.models.Station
 import com.example.ubicasure.viewModels.AlertSendState
+import com.example.ubicasure.viewModels.AlertResultState
+import com.example.ubicasure.viewModels.AlertAnalysisState
+import com.example.ubicasure.viewModels.StationDetailsState
+import com.example.ubicasure.viewModels.formatAlertCooldown
 
 @Composable
 internal fun StationDetailsDialog(
-    station: Station,
+    state: StationDetailsState,
     onDismiss: () -> Unit,
-    onStartChat: () -> Unit
+    onRetry: () -> Unit,
+    onStartChat: (Station) -> Unit
 ) {
+    val station = when (state) {
+        is StationDetailsState.Loading -> state.marker
+        is StationDetailsState.Loaded -> state.station
+        is StationDetailsState.Error -> state.marker
+        StationDetailsState.Idle -> return
+    }
     val context = LocalContext.current
     val isPolice = station.type.equals("police", ignoreCase = true)
-    val phoneNumber = station.phone?.trim()?.takeIf { it.isNotEmpty() }
+    val phoneNumber = (station.phone ?: station.international_phone)?.trim()?.takeIf { it.isNotEmpty() }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
@@ -54,54 +64,83 @@ internal fun StationDetailsDialog(
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.labelLarge
                 )
-                StationDetailRow(
-                    Icons.Default.LocationOn, "Dirección",
-                    station.address.ifBlank { "No disponible" }
-                )
-                phoneNumber?.let { phone ->
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StationDetailRow(Icons.Default.Phone, "Teléfono", phone)
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(
-                                    Intent.ACTION_DIAL,
-                                    Uri.fromParts("tel", phone, null)
-                                )
-                                try {
-                                    context.startActivity(intent)
-                                } catch (_: ActivityNotFoundException) {
-                                    Toast.makeText(
-                                        context,
-                                        "No hay una aplicación de teléfono disponible.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                } catch (_: SecurityException) {
-                                    Toast.makeText(
-                                        context,
-                                        "No se pudo abrir el marcador.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Llamar")
+                when (state) {
+                    is StationDetailsState.Loading -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Text("Cargando detalles de la estación...")
+                    }
+                    is StationDetailsState.Error -> {
+                        Text(state.message, color = MaterialTheme.colorScheme.error)
+                        OutlinedButton(onClick = onRetry) { Text("Intentar de nuevo") }
+                    }
+                    else -> Unit
+                }
+                if (state is StationDetailsState.Loaded) {
+                    StationDetailRow(
+                        Icons.Default.LocationOn, "Dirección",
+                        station.address.orEmpty().ifBlank { "No disponible" }
+                    )
+                    phoneNumber?.let { phone ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StationDetailRow(Icons.Default.Phone, "Teléfono", phone)
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_DIAL,
+                                        Uri.fromParts("tel", phone, null)
+                                    )
+                                    try {
+                                        context.startActivity(intent)
+                                    } catch (_: ActivityNotFoundException) {
+                                        Toast.makeText(
+                                            context,
+                                            "No hay una aplicación de teléfono disponible.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    } catch (_: SecurityException) {
+                                        Toast.makeText(
+                                            context,
+                                            "No se pudo abrir el marcador.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Llamar")
+                            }
                         }
                     }
+                    StationDetailRow(
+                        Icons.Default.Schedule,
+                        "Horario",
+                        station.opening_hours?.filter { it.isNotBlank() }
+                            ?.takeIf { it.isNotEmpty() }?.joinToString("\n") ?: "No disponible"
+                    )
+                    val availability = when (station.business_status) {
+                        "CLOSED_PERMANENTLY" -> "Cerrada permanentemente"
+                        "CLOSED_TEMPORARILY" -> "Cerrada temporalmente"
+                        else -> station.open_now?.let { if (it) "Abierta ahora" else "Cerrada ahora" }
+                    }
+                    availability?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                    station.website?.let { ExternalWebLink("Sitio web", it) }
+                    station.maps_url?.let { ExternalWebLink("Ver en Google Maps", it) }
+                    station.attributions.forEach {
+                        @Suppress("DEPRECATION")
+                        val attribution = android.text.Html.fromHtml(it).toString()
+                        Text(attribution, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-                StationDetailRow(
-                    Icons.Default.Schedule,
-                    "Horario",
-                    station.opening_hours?.filter { it.isNotBlank() }
-                        ?.takeIf { it.isNotEmpty() }?.joinToString("\n") ?: "No disponible"
-                )
             }
         },
         confirmButton = {
-            Button(onClick = onStartChat) {
+            if (state is StationDetailsState.Loaded) Button(onClick = { onStartChat(station) }) {
                 Icon(Icons.Default.ChatBubble, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Iniciar chat")
@@ -139,6 +178,7 @@ internal fun SendAlertDialog(
     selectedImage: String?,
     state: AlertSendState,
     locationAvailable: Boolean,
+    cooldownRemainingMillis: Long,
     onPickImage: () -> Unit,
     onRemoveImage: () -> Unit,
     onDismiss: () -> Unit,
@@ -160,7 +200,7 @@ internal fun SendAlertDialog(
                 modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Se enviará tu ubicación a las estaciones cercanas. Puedes adjuntar una imagen de manera opcional.")
+                Text("Se registrará una alerta con tu ubicación. Puedes adjuntar una imagen de manera opcional.")
 
                 if (selectedImage != null) {
                     Image(
@@ -191,6 +231,10 @@ internal fun SendAlertDialog(
                     Text(if (selectedImage == null) "Adjuntar imagen (opcional)" else "Cambiar imagen")
                 }
 
+                if (cooldownRemainingMillis > 0L && !sending) {
+                    Text("Puedes enviar otra alerta en ${formatAlertCooldown(cooldownRemainingMillis)}.",
+                        style = MaterialTheme.typography.bodyMedium)
+                }
                 if (!locationAvailable && !sending) {
                     Text(
                         "Todavía no se ha obtenido tu ubicación. Cierra este cuadro y pulsa Mi ubicación antes de enviar.",
@@ -213,7 +257,7 @@ internal fun SendAlertDialog(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                         Text(if (selectedImage == null) "Enviando tu alerta…"
-                             else "Enviando imagen y esperando el análisis…")
+                             else "Enviando la alerta y la imagen…")
                     }
                 }
             }
@@ -222,7 +266,7 @@ internal fun SendAlertDialog(
             // Ante un resultado incierto solo se permite cerrar; no invitar a
             // repetir inmediatamente un POST que pudo insertar la alerta.
             if (error?.deliveryUncertain != true) {
-                Button(onClick = onSend, enabled = !sending && locationAvailable) {
+                Button(onClick = onSend, enabled = !sending && locationAvailable && cooldownRemainingMillis <= 0L) {
                     Text(if (sending) "Enviando…" else "Enviar alerta")
                 }
             } else {
@@ -238,38 +282,44 @@ internal fun SendAlertDialog(
 }
 
 @Composable
-internal fun AlertResultDialog(response: AlertResponse, onDismiss: () -> Unit) {
-    val showAnalysis = response.imageWasAttached || response.images.isNotEmpty() || response.hasAnalysis
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        icon = { DialogIcon(if (showAnalysis) Icons.Default.ImageSearch else Icons.Default.CheckCircle) },
-        title = { Text(if (showAnalysis) "Resultado del análisis" else "Alerta enviada", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Tu alerta fue registrada correctamente.")
-                response.alertId?.let {
-                    Text("Alerta #$it", style = MaterialTheme.typography.labelMedium)
+internal fun AlertResultContent(result: AlertResultState) {
+    val response = result.receipt
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Tu alerta fue registrada correctamente.")
+        response.alertId?.let { Text("Alerta #$it", style = MaterialTheme.typography.labelMedium) }
+        if (!response.responseWasReadable) {
+            Text("No pudimos leer el detalle de la confirmación. Tu alerta ya está registrada.")
+        }
+        when (val phase = result.analysis) {
+            AlertAnalysisState.NotRequired -> Text("Esta alerta no requiere análisis de imágenes.")
+            AlertAnalysisState.Queued, AlertAnalysisState.Running -> {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Text("Analizando la imagen y consultando consejos...")
                 }
-                when {
-                    !response.responseWasReadable -> Text(
-                        "No pudimos leer el detalle de la respuesta. No es necesario volver a enviar la alerta."
-                    )
-                    showAnalysis -> {
-                        Text(
-                            "Los porcentajes indican la confianza de la IA en cada detección.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        AlertAnalysisContent(response)
-                    }
-                }
+                Text("Puedes continuar en el mapa y abrir el resultado desde el botón de seguimiento de la alerta.",
+                    style = MaterialTheme.typography.bodySmall)
             }
-        },
-        confirmButton = { Button(onClick = onDismiss) { Text("Entendido") } }
-    )
+            is AlertAnalysisState.Unavailable -> Text(phase.message)
+            is AlertAnalysisState.Complete -> {
+                AlertTipsContent(phase.result)
+                if (phase.result.allImagesFailed) {
+                    Text("No se pudieron analizar las imágenes. Tu alerta sigue registrada.")
+                }
+                phase.result.errors.forEach { error ->
+                    Text("Imagen ${error.imageIndex + 1}: ${error.error}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                }
+                Text("Análisis de las imágenes", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold)
+                Text("Los porcentajes indican la confianza de la IA en cada detección.",
+                    style = MaterialTheme.typography.bodySmall)
+                AlertAnalysisContent(phase.result.forDisplay(response))
+            }
+        }
+    }
 }
 
 @Composable

@@ -20,7 +20,7 @@ class AlertCooldownController(
     private val wallNow: () -> Long = System::currentTimeMillis,
     private val elapsedNow: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
-    companion object { const val DURATION_MILLIS = 10 * 60 * 1000L }
+    companion object { const val DURATION_MILLIS = 20 * 60 * 1000L }
 
     private val _remaining = MutableStateFlow(0L)
     val remaining: StateFlow<Long> = _remaining

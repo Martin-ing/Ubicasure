@@ -36,7 +36,8 @@ internal fun StationDetailsDialog(
     state: StationDetailsState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
-    onStartChat: (Station) -> Unit
+    onStartChat: (Station) -> Unit,
+    chatStarting: Boolean = false
 ) {
     val station = when (state) {
         is StationDetailsState.Loading -> state.marker
@@ -136,14 +137,27 @@ internal fun StationDetailsDialog(
                         val attribution = android.text.Html.fromHtml(it).toString()
                         Text(attribution, style = MaterialTheme.typography.bodySmall)
                     }
+                    when {
+                        station.chatAvailabilityError != null -> {
+                            Text(station.chatAvailabilityError, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = onRetry, enabled = !chatStarting) { Text("Intentar de nuevo") }
+                        }
+                        station.canStartChat != true -> Text(
+                            "Esta estación todavía no tiene el chat habilitado en Ubicasure.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            if (state is StationDetailsState.Loaded) Button(onClick = { onStartChat(station) }) {
-                Icon(Icons.Default.ChatBubble, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Iniciar chat")
+            if (state is StationDetailsState.Loaded && station.canStartChat == true && station.stationId != null) {
+                Button(onClick = { onStartChat(station) }, enabled = !chatStarting) {
+                    Icon(Icons.Default.ChatBubble, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (chatStarting) "Abriendo chat..." else "Iniciar chat")
+                }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } }

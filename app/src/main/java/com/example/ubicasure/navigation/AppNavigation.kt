@@ -64,7 +64,8 @@ fun AppNavigation(
             MapScreen(
                 navController = navController,
                 usuario = usuario,
-                settingsViewModel = settingsViewModel
+                settingsViewModel = settingsViewModel,
+                senderName = viewModel.userProfile.collectAsState().value?.fullName
             )
         }
 
@@ -92,10 +93,11 @@ fun AppNavigation(
         }
 
         composable(
-            "messages/{chatId}/{usuario}",
+            ChatNavigation.MESSAGES_ROUTE,
             arguments = listOf(
                 navArgument("chatId") { type = NavType.StringType },
-                navArgument("usuario") { type = NavType.StringType }
+                navArgument("usuario") { type = NavType.StringType },
+                navArgument("stationName") { type = NavType.StringType; defaultValue = "Estación" }
             )
         ) { backStackEntry ->
             val chatId = backStackEntry.arguments?.getString("chatId") ?: ""
@@ -110,6 +112,8 @@ fun AppNavigation(
                 chatId = chatId,
                 usuario = usuarioArg,
                 senderName = senderName,
+                stationName = backStackEntry.arguments?.getString("stationName") ?: "Estación",
+                lifecycle = backStackEntry.lifecycle,
                 onBack = { navController.popBackStack() }
             )
         }

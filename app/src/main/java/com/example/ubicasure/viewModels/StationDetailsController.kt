@@ -47,7 +47,13 @@ class StationDetailsController(
         }
     }
 
-    fun retry() { (_state.value as? StationDetailsState.Error)?.let { select(it.marker) } }
+    fun retry() {
+        when (val current = _state.value) {
+            is StationDetailsState.Error -> select(current.marker)
+            is StationDetailsState.Loaded -> select(current.station)
+            else -> Unit
+        }
+    }
 
     fun dismiss() {
         generation++

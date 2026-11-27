@@ -3,13 +3,11 @@ package com.example.ubicasure.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.rememberAsyncImagePainter
@@ -30,8 +28,6 @@ internal fun AlertAnalysisContent(response: AlertResponse) {
 
 @Composable
 private fun ImageAnalysisContent(result: ImageAnalysisResult) {
-    var showRawJson by remember(result.rawJson) { mutableStateOf(false) }
-
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Imagen ${result.imageNumber}", style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold)
@@ -52,7 +48,7 @@ private fun ImageAnalysisContent(result: ImageAnalysisResult) {
             )
             !result.isReadable -> AnalysisNotice(
                 "Resultado no reconocido",
-                "No se pudo interpretar el análisis. Puedes revisar la respuesta JSON para las pruebas."
+                "No se pudo mostrar el análisis de esta imagen. Tu alerta ya está registrada."
             )
             result.success == false -> AnalysisNotice(
                 "No se pudo analizar la imagen",
@@ -126,25 +122,6 @@ private fun ImageAnalysisContent(result: ImageAnalysisResult) {
                 result.warning?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-
-        result.rawJson?.let { rawJson ->
-            TextButton(onClick = { showRawJson = !showRawJson }) {
-                Text(if (showRawJson) "Ocultar respuesta JSON" else "Ver respuesta JSON")
-            }
-            if (showRawJson) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    SelectionContainer {
-                        Text(rawJson, modifier = Modifier.padding(12.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace)
-                    }
                 }
             }
         }

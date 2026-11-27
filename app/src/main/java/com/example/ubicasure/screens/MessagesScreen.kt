@@ -1,372 +1,291 @@
 package com.example.ubicasure.screens
 
-import androidx.compose.foundation.background
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ubicasure.viewModels.MessagesViewModel
-import com.example.ubicasure.viewModels.Message
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Delete
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.Image
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.rememberAsyncImagePainter
-import androidx.compose.material3.AlertDialog
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.lazy.rememberLazyListState
-import java.io.File
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.rememberAsyncImagePainter
+import com.example.ubicasure.models.Message
+import com.example.ubicasure.models.MessageTimeline
+import com.example.ubicasure.viewModels.MessagesViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MessagesScreen(
-    chatId: String,
-    usuario: String,
-    senderName: String,
-    onBack: () -> Unit,
-    viewModel: MessagesViewModel = viewModel()
-) {
-    var messageText by remember { mutableStateOf("") }
-    var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
-    var showPreview by remember { mutableStateOf(false) }
-
-    val pickImage = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        uri?.let {
-            selectedImageUri = it
-            showPreview = true
-        }
-    }
-
+fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: () -> Unit,
+    viewModel: MessagesViewModel = viewModel(), stationName: String = "Estación", lifecycle: Lifecycle? = null) {
+    var messageText by rememberSaveable(chatId) { mutableStateOf("") }
+    var selectedImage by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
+    var showDelete by remember { mutableStateOf(false) }
+    var preparingImage by remember { mutableStateOf(false) }
     val context = LocalContext.current
-
-    fun uriToFile(uri: Uri): File {
-        val inputStream = context.contentResolver.openInputStream(uri)
-        val file = File(context.cacheDir, "img_${System.currentTimeMillis()}.jpg")
-        file.outputStream().use { output ->
-            inputStream?.copyTo(output)
-        }
-        return file
-    }
-
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    var positioned by remember(chatId) { mutableStateOf(false) }
     val messages by viewModel.messages.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMsg by viewModel.errorMsg.collectAsState()
+    val isSending by viewModel.isSending.collectAsState()
+    val isDeleting by viewModel.isDeleting.collectAsState()
+    val busy = isSending || isDeleting || preparingImage
+    val nearBottom by remember { derivedStateOf {
+        val info = listState.layoutInfo
+        info.totalItemsCount == 0 || (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 3
+    } }
 
-    LaunchedEffect(chatId) {
-        viewModel.loadMessages(chatId)
+    ChatUpdatesEffect(chatId, lifecycle, { viewModel.loadMessages(chatId) }, viewModel::stopListening)
+
+    fun showError(message: String) { scope.launch { snackbar.showSnackbar(message) } }
+    fun sendText() {
+        if (messageText.isBlank() || busy) return
+        val draft = messageText
+        viewModel.sendMessage(chatId, usuario, senderName, draft,
+            onSuccess = { if (messageText == draft) messageText = "" }, onError = ::showError)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.Filled.ArrowBack,
-                    contentDescription = "Regresar",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-            IconButton(onClick = {
-                viewModel.deleteChat(
-                    chatId,
-                    onSuccess = { onBack() },
-                    onError = {}
-                )
-            }) {
-                Icon(
-                    imageVector = Icons.Filled.Delete,
-                    contentDescription = "Eliminar chat",
-                    tint = MaterialTheme.colorScheme.error
-                )
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        selectedImage = uri?.toString()
+    }
+
+    // Solo seguir el final si el usuario ya estaba allí o acaba de enviar un mensaje.
+    LaunchedEffect(chatId, messages.lastOrNull()?.id) {
+        if (messages.isNotEmpty() && (!positioned || nearBottom || messages.last().sender == usuario)) {
+            if (!positioned) listState.scrollToItem(messages.lastIndex)
+            else listState.animateScrollToItem(messages.lastIndex)
+            positioned = true
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(stationName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Chat con la estación", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Regresar") }
+                },
+                actions = {
+                    IconButton(onClick = { showDelete = true }, enabled = !busy) {
+                        Icon(Icons.Default.Delete, contentDescription = "Eliminar chat",
+                            tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            Surface(tonalElevation = 2.dp, shadowElevation = 2.dp) {
+                Row(Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextField(
+                        value = messageText,
+                        onValueChange = { messageText = it },
+                        placeholder = { Text("Escribe un mensaje...") },
+                        modifier = Modifier.weight(1f).heightIn(min = 56.dp, max = 180.dp),
+                        enabled = !isDeleting,
+                        singleLine = false, minLines = 1, maxLines = 6,
+                        shape = RoundedCornerShape(28.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                            unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                            disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
+                        ),
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                try { pickImage.launch("image/*") }
+                                catch (_: ActivityNotFoundException) { showError("No hay un selector de imágenes disponible.") }
+                            }, enabled = !busy) {
+                                Icon(Icons.Default.PhotoCamera, contentDescription = "Adjuntar imagen")
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions.Default.copy(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendText() })
+                    )
+                    FilledIconButton(onClick = { sendText() }, enabled = messageText.isNotBlank() && !busy,
+                        shape = CircleShape, modifier = Modifier.padding(bottom = 4.dp).size(48.dp)) {
+                        if (isSending) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.Send, contentDescription = "Enviar mensaje", modifier = Modifier.size(22.dp))
+                    }
+                }
             }
         }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        ) {
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (errorMsg != null) Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(errorMsg.orEmpty(), color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = viewModel::refreshMessages) { Text("Reintentar") }
+                }
+            }
             when {
-                isLoading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
+                isLoading && messages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
                 }
-                errorMsg != null -> {
-                    Text(
-                        text = "Error: $errorMsg",
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                messages.isEmpty() -> Column(Modifier.fillMaxSize().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Icon(Icons.Default.ChatBubble, contentDescription = null, modifier = Modifier.size(40.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(14.dp))
+                    Text("Inicia la conversación", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Escribe un mensaje o comparte una imagen con la estación.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium)
                 }
-                messages.isEmpty() -> {
-                    Text(
-                        text = "No hay mensajes todavía.",
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                }
-                else -> {
-                    val listState = rememberLazyListState()
-
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(messages, key = { it.id }) { msg ->
-                            MessageBubble(
-                                message = msg,
-                                isMine = (msg.sender == usuario)
-                            )
+                else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                        if (index == 0 || MessageTimeline.dayKey(messages[index - 1].timestamp) !=
+                            MessageTimeline.dayKey(message.timestamp)) {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                                Surface(shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant) {
+                                    Text(MessageTimeline.dayLabel(message.timestamp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
+                        MessageBubble(message, isMine = message.sender == usuario)
                     }
-
-                    LaunchedEffect(messages) {
-                        if (messages.isNotEmpty()) {
-                            listState.animateScrollToItem(messages.size - 1)
-                        }
-                    }
-
                 }
             }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
-            verticalAlignment = Alignment.Bottom
-        ) {
-
-            TextField(
-                value = messageText,
-                onValueChange = { messageText = it },
-
-                placeholder = {
-                    Text("Escribe un mensaje...")
-                },
-
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(
-                        min = 56.dp,
-                        max = 180.dp
-                    ),
-
-                singleLine = false,
-                minLines = 1,
-                maxLines = 6,
-
-                shape = RoundedCornerShape(28.dp),
-
-                trailingIcon = {
-                    IconButton(
-                        onClick = {
-                            pickImage.launch("image/*")
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PhotoCamera,
-                            contentDescription = "Seleccionar imagen"
-                        )
-                    }
-                },
-
-                keyboardOptions = KeyboardOptions.Default.copy(
-                    imeAction = ImeAction.Send
-                ),
-
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (messageText.isNotBlank()) {
-                            viewModel.sendMessage(
-                                chatId = chatId,
-                                sender = usuario,
-                                text = messageText,
-                                senderName = senderName,
-                                onSuccess = {},
-                                onError = {}
-                            )
-
-                            messageText = ""
-                        }
-                    }
-                )
-            )
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            FilledIconButton(
-                onClick = {
-                    if (messageText.isNotBlank()) {
-                        viewModel.sendMessage(
-                            chatId = chatId,
-                            sender = usuario,
-                            text = messageText,
-                            senderName = senderName,
-                            onSuccess = {},
-                            onError = {}
-                        )
-
-                        messageText = ""
-                    }
-                },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Send,
-                    contentDescription = "Enviar mensaje",
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        if (showPreview && selectedImageUri != null) {
-            AlertDialog(
-                onDismissRequest = { showPreview = false },
-                confirmButton = {
-                    Button(onClick = {
-                        selectedImageUri?.let { uri ->
-                            val file = uriToFile(uri)
-                            viewModel.sendImage(
-                                chatId = chatId,
-                                sender = usuario,
-                                senderName = senderName,
-                                imageFile = file,
-                                onSuccess = { showPreview = false },
-                                onError = { showPreview = false }
-                            )
-                        }
-                    }) {
-                        Text("Enviar imagen")
-                    }
-                },
-                dismissButton = {
-                    Button(onClick = { showPreview = false }) {
-                        Text("Cancelar")
-                    }
-                },
-                text = {
-                    Image(
-                        painter = rememberAsyncImagePainter(selectedImageUri),
-                        contentDescription = "Vista previa",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(250.dp),
-                        contentScale = ContentScale.Crop
-                    )
-                }
-            )
         }
     }
+
+    selectedImage?.let { image ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) selectedImage = null },
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Enviar imagen") },
+            text = { Image(rememberAsyncImagePainter(image), contentDescription = "Vista previa de la imagen",
+                modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 300.dp)
+                    .clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Fit) },
+            confirmButton = {
+                Button(onClick = {
+                    if (!busy) {
+                        preparingImage = true
+                        scope.launch {
+                            var copiedFile: File? = null
+                            var sentToViewModel = false
+                            try {
+                                val attachment = withContext(Dispatchers.IO) {
+                                    val uri = Uri.parse(image)
+                                    val resolver = context.contentResolver
+                                    val mime = resolver.getType(uri)?.takeIf { it.startsWith("image/") }
+                                        ?: throw IOException("No se pudo reconocer la imagen.")
+                                    val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
+                                    val file = File.createTempFile("chat_", ".$extension", context.cacheDir)
+                                    copiedFile = file
+                                    try {
+                                        val input = resolver.openInputStream(uri) ?: throw IOException("No se pudo abrir la imagen.")
+                                        input.use { source -> file.outputStream().use { source.copyTo(it) } }
+                                        if (file.length() == 0L) throw IOException("La imagen está vacía.")
+                                        Pair(file, mime)
+                                    } catch (error: Exception) { file.delete(); throw error }
+                                }
+                                viewModel.sendImage(chatId, usuario, senderName, attachment.first,
+                                    onSuccess = { selectedImage = null }, onError = ::showError, mimeType = attachment.second)
+                                sentToViewModel = true
+                            } catch (error: CancellationException) { throw error }
+                            catch (_: Exception) { showError("No se pudo leer la imagen. Vuelve a seleccionarla.") }
+                            finally {
+                                if (!sentToViewModel) copiedFile?.delete()
+                                preparingImage = false
+                            }
+                        }
+                    }
+                }, enabled = !busy) { Text(if (busy) "Enviando..." else "Enviar imagen") }
+            },
+            dismissButton = { TextButton(onClick = { selectedImage = null }, enabled = !busy) { Text("Cancelar") } }
+        )
+    }
+
+    if (showDelete) AlertDialog(
+        onDismissRequest = { if (!isDeleting) showDelete = false },
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Eliminar chat") },
+        text = { Text("Se eliminarán esta conversación y todos sus mensajes.") },
+        confirmButton = {
+            TextButton(onClick = {
+                viewModel.deleteChat(chatId, onSuccess = onBack,
+                    onError = { showDelete = false; showError(it) })
+            }, enabled = !isDeleting) {
+                Text(if (isDeleting) "Eliminando..." else "Eliminar", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = { showDelete = false }, enabled = !isDeleting) { Text("Cancelar") } }
+    )
 }
 
 @Composable
-private fun MessageBubble(
-    message: Message,
-    isMine: Boolean
-) {
-    val bubbleColor =
-        if (isMine) Color(0xFF424242)
-        else Color(0xFFE0E0E0)
-
-    val textColor =
-        if (isMine) Color.White
-        else Color.Black
-
-    val alignment =
-        if (isMine) Alignment.End
-        else Alignment.Start
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        horizontalAlignment = alignment
-    ) {
-        Column(
-            modifier = Modifier
-                .wrapContentWidth()
-                .background(
-                    bubbleColor,
-                    shape = RoundedCornerShape(8.dp)
-                )
-                .padding(8.dp)
-        ) {
-
-            if (message.senderName.isNotBlank()) {
-                Text(
-                    text = message.senderName,
-                    color = textColor.copy(alpha = 0.8f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
+private fun MessageBubble(message: Message, isMine: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val textColor = if (isMine) colors.onPrimaryContainer else colors.onSurface
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
+        Surface(color = if (isMine) colors.primaryContainer else colors.surfaceVariant.copy(alpha = 0.6f),
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
+                bottomStart = if (isMine) 16.dp else 4.dp, bottomEnd = if (isMine) 4.dp else 16.dp),
+            modifier = Modifier.widthIn(max = 320.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!isMine && message.senderName.isNotBlank()) Text(message.senderName,
+                    color = colors.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                if (message.type == "Imagen") Image(rememberAsyncImagePainter(message.data),
+                    contentDescription = "Imagen enviada", modifier = Modifier.width(260.dp).heightIn(min = 100.dp, max = 250.dp)
+                        .clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
+                else SelectionContainer { Text(message.data, color = textColor, style = MaterialTheme.typography.bodyMedium) }
+                Text(MessageTimeline.timeLabel(message.timestamp), modifier = Modifier.align(Alignment.End),
+                    color = textColor.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
             }
-
-            if (message.type == "Imagen") {
-                Image(
-                    painter = rememberAsyncImagePainter(message.data),
-                    contentDescription = "Imagen enviada",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(
-                            min = 100.dp,
-                            max = 250.dp
-                        )
-                        .clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Text(
-                    text = message.data,
-                    color = textColor,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Text(
-                text = message.timestamp,
-                color = textColor.copy(alpha = 0.7f),
-                fontSize = 10.sp
-            )
         }
     }
 }

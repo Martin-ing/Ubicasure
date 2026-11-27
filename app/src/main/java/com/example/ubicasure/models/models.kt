@@ -13,7 +13,10 @@ data class Station(
     val website: String? = null,
     val maps_url: String? = null,
     val business_status: String? = null,
-    val attributions: List<String> = emptyList()
+    val attributions: List<String> = emptyList(),
+    val stationId: Long? = null,
+    val canStartChat: Boolean? = null,
+    val chatAvailabilityError: String? = null
 )
 
 data class Location(

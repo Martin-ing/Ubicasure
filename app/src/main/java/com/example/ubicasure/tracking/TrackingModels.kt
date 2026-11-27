@@ -23,7 +23,8 @@ data class TrackingOffer(
     val station: String,
     val memberName: String,
     val status: String,
-    val location: MemberLocation? = null
+    val location: MemberLocation? = null,
+    val stationId: Long? = null
 )
 
 enum class ViewingPhase { IDLE, CONNECTING, WAITING_LOCATION, LIVE, CONNECTION_LOST, ENDED }
@@ -96,7 +97,9 @@ object TrackingViewerProtocol {
         val status = requiredText(json, "status")
         require(status == "sharing" || status == "waiting_location")
         return TrackingOffer(trackingId, alertId, requiredText(json, "station"),
-            json.text("memberName") ?: "Miembro de estación", status, location(json.get("location")))
+            json.text("memberName") ?: "Miembro de estación", status, location(json.get("location")),
+            json.get("stationId")?.takeUnless { it.isJsonNull }?.asString?.toLongOrNull()
+                ?.takeIf { it in 1L..4294967295L })
     }
 
     fun parseOffers(text: String): List<TrackingOffer> {

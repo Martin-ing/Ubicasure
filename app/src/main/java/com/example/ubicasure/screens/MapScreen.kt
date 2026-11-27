@@ -55,7 +55,8 @@ import com.google.maps.android.compose.*
 fun MapScreen(
     navController: NavController,
     usuario: String,
-    settingsViewModel: SettingsViewModel
+    settingsViewModel: SettingsViewModel,
+    senderName: String? = null
 ) {
     val context = LocalContext.current
     val guatemala = LatLng(14.6349, -90.5069)
@@ -79,6 +80,7 @@ fun MapScreen(
     val cooldownRemaining by viewModel.alertCooldownRemaining.collectAsState()
     val lastAlertResult by viewModel.lastAlertResult.collectAsState()
     val stationDetails by viewModel.stationDetails.collectAsState()
+    val chatStarting by viewModel.chatStarting.collectAsState()
     val searchRadius by settingsViewModel.searchRadius.collectAsState()
     var showDialogAlert by rememberSaveable { mutableStateOf(false) }
     var selectedImage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,6 +161,10 @@ fun MapScreen(
             followupTab = 1
             showAlertFollowup = true
         }
+    }
+
+    LaunchedEffect(cooldownRemaining > 0L) {
+        if (cooldownRemaining <= 0L) showAlertFollowup = false
     }
 
     LaunchedEffect(stationsError) {
@@ -260,17 +266,19 @@ fun MapScreen(
                     .padding(horizontal = 24.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                FilledTonalButton(
-                    onClick = {
-                        followupTab = if (tracking.selected != null || tracking.available.isNotEmpty()) 0 else 1
-                        showAlertFollowup = true
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Ver seguimiento de la alerta")
+                if (cooldownRemaining > 0L) {
+                    FilledTonalButton(
+                        onClick = {
+                            followupTab = if (tracking.selected != null || tracking.available.isNotEmpty()) 0 else 1
+                            showAlertFollowup = true
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Ver seguimiento de la alerta")
+                    }
                 }
                 Button(
                     onClick = {
@@ -301,10 +309,12 @@ fun MapScreen(
             state = stationDetails,
             onDismiss = viewModel::dismissStationDetails,
             onRetry = viewModel::retryStationDetails,
+            chatStarting = chatStarting,
             onStartChat = { station ->
                 viewModel.createChat(
                     sender = usuario,
-                    receiver = station.name,
+                    senderName = senderName,
+                    station = station,
                     navController = navController,
                     onSuccess = viewModel::dismissStationDetails,
                     onError = { error ->
@@ -343,7 +353,7 @@ fun MapScreen(
             )
         }
 
-        if (showAlertFollowup) {
+        if (showAlertFollowup && cooldownRemaining > 0L) {
             AlertFollowupDialog(
                 tracking = tracking,
                 result = lastAlertResult,

@@ -14,6 +14,8 @@ import com.example.ubicasure.api.AlertHttpException
 import com.example.ubicasure.api.AlertImageAttachment
 import com.example.ubicasure.api.AlertsRepository
 import com.example.ubicasure.api.StationRepository
+import com.example.ubicasure.api.ChatsRepository
+import com.example.ubicasure.navigation.ChatNavigation
 import com.example.ubicasure.api.SharedPreferencesAlertCooldownStore
 import com.google.firebase.auth.FirebaseAuth
 import com.example.ubicasure.models.AlertResponse
@@ -24,11 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
-import okhttp3.*
-import retrofit2.Retrofit
-import retrofit2.converter.gson.GsonConverterFactory
-import retrofit2.http.Body
-import retrofit2.http.POST
+import retrofit2.HttpException
 import java.io.IOException
 import java.io.File
 import java.util.Locale
@@ -39,20 +37,6 @@ sealed class AlertSendState {
     data class Success(val response: AlertResponse) : AlertSendState()
     data class Error(val message: String, val deliveryUncertain: Boolean = false) : AlertSendState()
 }
-
-interface ChatApi {
-    @POST("chats/")
-    suspend fun createChat(@Body body: ChatRequest): ChatResponse
-}
-
-data class ChatRequest(
-    val sender: String,
-    val receiver: String
-)
-
-data class ChatResponse(
-    val users: List<String>
-)
 
 class MapViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -82,7 +66,6 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val repository = StationRepository()
-    private val client = OkHttpClient()
     private val alertsRepository = AlertsRepository()
     private val analysisController = AlertAnalysisController(viewModelScope) { alertId ->
         alertsRepository.analyzeAlert(FirebaseTokenProvider.getAuthorizationHeader(), alertId)
@@ -98,12 +81,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val _alertState = MutableStateFlow<AlertSendState>(AlertSendState.Idle)
     val alertState: StateFlow<AlertSendState> = _alertState
 
-    private val retrofit = Retrofit.Builder()
-        .baseUrl("https://ubicasure-back-402661808663.us-central1.run.app/")
-        .addConverterFactory(GsonConverterFactory.create())
-        .build()
-
-    private val chatApi = retrofit.create(ChatApi::class.java)
+    private val chatsRepository = ChatsRepository()
+    private val _chatStarting = MutableStateFlow(false)
+    val chatStarting: StateFlow<Boolean> = _chatStarting
 
     private val _stations = MutableStateFlow<List<Station>>(emptyList())
     val stations: StateFlow<List<Station>> = _stations
@@ -251,44 +231,35 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createChat(
         sender: String,
-        receiver: String,
+        senderName: String?,
+        station: Station,
         navController: NavController,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
+        if (_chatStarting.value) return
+        _chatStarting.value = true
         viewModelScope.launch {
             try {
-                val exists = getChatIfExists(sender, receiver)
-
-                if (!exists) {
-                    chatApi.createChat(ChatRequest(sender, receiver))
-                    onSuccess()
+                val chat = chatsRepository.findOrCreate(sender, senderName, station)
+                check(chat.id.isNotBlank()) { "No se pudo obtener el chat." }
+                onSuccess()
+                navController.navigate(ChatNavigation.messages(chat.id, sender, chat.stationName(sender))) {
+                    launchSingleTop = true
                 }
-
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: HttpException) {
+                onError(when (error.code()) {
+                    404 -> "La estación ya no está registrada. Vuelve a abrir sus detalles."
+                    409 -> "No se pudo identificar la estación. Vuelve a abrir sus detalles."
+                    else -> "No se pudo abrir el chat. Revisa tu conexión e intenta de nuevo."
+                })
             } catch (e: Exception) {
-                onError(e.message ?: "Error al crear chat")
-            }
-            navController.navigate("chat")
-        }
-    }
-
-    suspend fun getChatIfExists(user1: String, user2: String): Boolean {
-        return withContext(Dispatchers.IO) {
-            val url =
-                "https://ubicasure-back-402661808663.us-central1.run.app/chats/getByBothUsers/$user1/$user2"
-
-            val request = Request.Builder()
-                .url(url)
-                .get()
-                .build()
-
-            val response = client.newCall(request).execute()
-            return@withContext when (response.code) {
-                200 -> true
-                404 -> false
-                else -> false
+                onError(e.message ?: "No se pudo abrir el chat.")
+            } finally {
+                _chatStarting.value = false
             }
         }
     }
-
 }

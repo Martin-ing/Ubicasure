@@ -7,6 +7,21 @@ import com.google.gson.JsonObject
 object StationResponseParser {
     private val gson = Gson()
 
+    fun parseRegistration(body: String): StationRegistration {
+        val root = objectBody(body)
+        val available = root.get("canStartChat")
+            ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+            ?: throw IllegalArgumentException("Respuesta de disponibilidad no válida.")
+        val value = root.get("stationId")
+        val stationId = value?.takeUnless { it.isJsonNull }
+            ?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.matches(Regex("[1-9][0-9]*")) }
+            ?.toLongOrNull()?.takeIf { it in 1L..4294967295L }
+        require(if (available) stationId != null else value == null || value.isJsonNull) {
+            "Respuesta de disponibilidad no válida."
+        }
+        return StationRegistration(stationId, available)
+    }
+
     fun parseNearby(body: String): List<Station> {
         val root = objectBody(body)
         require(root.get("fire_stations")?.isJsonArray == true ||

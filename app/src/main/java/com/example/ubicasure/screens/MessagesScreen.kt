@@ -6,6 +6,7 @@ import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,7 +19,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.*
@@ -52,7 +53,8 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
     viewModel: MessagesViewModel = viewModel(), stationName: String = "Estación", lifecycle: Lifecycle? = null) {
     var messageText by rememberSaveable(chatId) { mutableStateOf("") }
     var selectedImage by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
-    var showDelete by remember { mutableStateOf(false) }
+    var showHide by remember { mutableStateOf(false) }
+    var expandedImage by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
     var preparingImage by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -63,8 +65,8 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMsg by viewModel.errorMsg.collectAsState()
     val isSending by viewModel.isSending.collectAsState()
-    val isDeleting by viewModel.isDeleting.collectAsState()
-    val busy = isSending || isDeleting || preparingImage
+    val isHiding by viewModel.isHiding.collectAsState()
+    val busy = isSending || isHiding || preparingImage
     val nearBottom by remember { derivedStateOf {
         val info = listState.layoutInfo
         info.totalItemsCount == 0 || (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 3
@@ -110,8 +112,8 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Regresar") }
                 },
                 actions = {
-                    IconButton(onClick = { showDelete = true }, enabled = !busy) {
-                        Icon(Icons.Default.Delete, contentDescription = "Eliminar chat",
+                    IconButton(onClick = { showHide = true }, enabled = !busy) {
+                        Icon(Icons.Default.VisibilityOff, contentDescription = "Ocultar chat",
                             tint = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -127,7 +129,7 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
                         onValueChange = { messageText = it },
                         placeholder = { Text("Escribe un mensaje...") },
                         modifier = Modifier.weight(1f).heightIn(min = 56.dp, max = 180.dp),
-                        enabled = !isDeleting,
+                        enabled = !isHiding,
                         singleLine = false, minLines = 1, maxLines = 6,
                         shape = RoundedCornerShape(28.dp),
                         colors = TextFieldDefaults.colors(
@@ -195,7 +197,8 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
                                 }
                             }
                         }
-                        MessageBubble(message, isMine = message.sender == usuario)
+                        MessageBubble(message, isMine = message.sender == usuario,
+                            onImageClick = { expandedImage = it })
                     }
                 }
             }
@@ -250,25 +253,27 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
         )
     }
 
-    if (showDelete) AlertDialog(
-        onDismissRequest = { if (!isDeleting) showDelete = false },
+    expandedImage?.let { ZoomableImageDialog(it, onDismiss = { expandedImage = null }) }
+
+    if (showHide) AlertDialog(
+        onDismissRequest = { if (!isHiding) showHide = false },
         shape = RoundedCornerShape(24.dp),
-        title = { Text("Eliminar chat") },
-        text = { Text("Se eliminarán esta conversación y todos sus mensajes.") },
+        title = { Text("Ocultar chat") },
+        text = { Text("Se ocultará solo de tu lista. El historial se conserva y la estación mantiene su conversación. Volverá a aparecer si recibes un mensaje o vuelves a iniciar el chat con esta estación.") },
         confirmButton = {
             TextButton(onClick = {
-                viewModel.deleteChat(chatId, onSuccess = onBack,
-                    onError = { showDelete = false; showError(it) })
-            }, enabled = !isDeleting) {
-                Text(if (isDeleting) "Eliminando..." else "Eliminar", color = MaterialTheme.colorScheme.error)
+                viewModel.hideChat(chatId, onSuccess = onBack,
+                    onError = { showHide = false; showError(it) })
+            }, enabled = !isHiding) {
+                Text(if (isHiding) "Ocultando..." else "Ocultar", color = MaterialTheme.colorScheme.error)
             }
         },
-        dismissButton = { TextButton(onClick = { showDelete = false }, enabled = !isDeleting) { Text("Cancelar") } }
+        dismissButton = { TextButton(onClick = { showHide = false }, enabled = !isHiding) { Text("Cancelar") } }
     )
 }
 
 @Composable
-private fun MessageBubble(message: Message, isMine: Boolean) {
+private fun MessageBubble(message: Message, isMine: Boolean, onImageClick: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val textColor = if (isMine) colors.onPrimaryContainer else colors.onSurface
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
@@ -279,9 +284,9 @@ private fun MessageBubble(message: Message, isMine: Boolean) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!isMine && message.senderName.isNotBlank()) Text(message.senderName,
                     color = colors.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                if (message.type == "Imagen") Image(rememberAsyncImagePainter(message.data),
-                    contentDescription = "Imagen enviada", modifier = Modifier.width(260.dp).heightIn(min = 100.dp, max = 250.dp)
-                        .clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
+                if (message.type.equals("Imagen", ignoreCase = true)) Image(rememberAsyncImagePainter(message.data),
+                    contentDescription = "Abrir imagen", modifier = Modifier.width(260.dp).heightIn(min = 100.dp, max = 250.dp)
+                        .clip(RoundedCornerShape(10.dp)).clickable { onImageClick(message.data) }, contentScale = ContentScale.Crop)
                 else SelectionContainer { Text(message.data, color = textColor, style = MaterialTheme.typography.bodyMedium) }
                 Text(MessageTimeline.timeLabel(message.timestamp), modifier = Modifier.align(Alignment.End),
                     color = textColor.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)

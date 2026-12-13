@@ -1,11 +1,15 @@
 package com.example.ubicasure.models
 
+import com.google.gson.annotations.SerializedName
+
 data class Chat(
     val id: String = "",
     val users: List<String> = emptyList(),
     val stationId: Long? = null,
     val userName: String? = null,
-    val lastMessage: LastMessage? = null
+    val lastMessage: LastMessage? = null,
+    @SerializedName("ActiveUser") val activeUser: Boolean? = null,
+    @SerializedName("ActiveStation") val activeStation: Boolean? = null
 ) {
     fun stationName(username: String): String =
         users.getOrNull(1)?.takeIf { it != username && it.isNotBlank() }

@@ -3,8 +3,6 @@ package com.example.ubicasure.screens
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -31,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import com.example.ubicasure.R
 import com.example.ubicasure.viewModels.AlertSendState
 import com.example.ubicasure.viewModels.formatAlertCooldown
 import com.example.ubicasure.viewModels.MapViewModel
@@ -43,7 +40,6 @@ import com.google.accompanist.permissions.rememberPermissionState
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.tasks.CancellationTokenSource
@@ -81,6 +77,7 @@ fun MapScreen(
     val lastAlertResult by viewModel.lastAlertResult.collectAsState()
     val stationDetails by viewModel.stationDetails.collectAsState()
     val chatStarting by viewModel.chatStarting.collectAsState()
+    val chatAccess by viewModel.chatAccess.collectAsState()
     val searchRadius by settingsViewModel.searchRadius.collectAsState()
     var showDialogAlert by rememberSaveable { mutableStateOf(false) }
     var selectedImage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -182,24 +179,20 @@ fun MapScreen(
                 properties = MapProperties(isMyLocationEnabled = locationPermissionState.status.isGranted),
                 uiSettings = MapUiSettings(zoomControlsEnabled = false, myLocationButtonEnabled = false)
             ) {
-                val fireIcon = remember {
-                    val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.fire_station)
-                    BitmapDescriptorFactory.fromBitmap(
-                        Bitmap.createScaledBitmap(bitmap, (bitmap.width * 0.4f).toInt(), (bitmap.height * 0.4f).toInt(), false)
-                    )
-                }
-                val policeIcon = remember {
-                    val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.police_station)
-                    BitmapDescriptorFactory.fromBitmap(
-                        Bitmap.createScaledBitmap(bitmap, (bitmap.width * 0.4f).toInt(), (bitmap.height * 0.4f).toInt(), false)
-                    )
-                }
+                val fireIcon = remember(context) { stationMarkerIcon(context, police = false, registered = false) }
+                val policeIcon = remember(context) { stationMarkerIcon(context, police = true, registered = false) }
+                val registeredFireIcon = remember(context) { stationMarkerIcon(context, police = false, registered = true) }
+                val registeredPoliceIcon = remember(context) { stationMarkerIcon(context, police = true, registered = true) }
                 estaciones.forEach { estacion ->
                     Marker(
                         state = MarkerState(position = LatLng(estacion.location.lat, estacion.location.lng)),
                         title = estacion.name,
                         snippet = estacion.address,
-                        icon = if (estacion.type.equals("police", ignoreCase = true)) policeIcon else fireIcon,
+                        icon = when {
+                            estacion.type.equals("police", ignoreCase = true) ->
+                                if (estacion.isRegistered) registeredPoliceIcon else policeIcon
+                            else -> if (estacion.isRegistered) registeredFireIcon else fireIcon
+                        },
                         onClick = {
                             viewModel.selectStation(estacion)
                             true
@@ -310,6 +303,8 @@ fun MapScreen(
             onDismiss = viewModel::dismissStationDetails,
             onRetry = viewModel::retryStationDetails,
             chatStarting = chatStarting,
+            chatAccess = chatAccess,
+            onRetryChatAccess = viewModel::refreshChatAccess,
             onStartChat = { station ->
                 viewModel.createChat(
                     sender = usuario,

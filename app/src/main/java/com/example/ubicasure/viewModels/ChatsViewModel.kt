@@ -21,9 +21,8 @@ class ChatViewModel : ViewModel() {
     private var request: Job? = null
     private var polling: Job? = null
     private var username: String? = null
-    private var previousUsername: String? = null
     private var generation = 0
-    private var snapshotRevision = 0
+    private var refreshPending = false
 
     private val _chats = MutableStateFlow<List<Chat>>(emptyList())
     val chats: StateFlow<List<Chat>> = _chats
@@ -38,10 +37,9 @@ class ChatViewModel : ViewModel() {
             _chats.value = emptyList()
             return
         }
-        if (previousUsername != username) _chats.value = emptyList()
-        previousUsername = username
+        // No volver a mostrar una conversación recién ocultada al regresar desde ella.
+        _chats.value = emptyList()
         this.username = username
-        snapshotRevision = 0
         val current = generation
         _loading.value = _chats.value.isEmpty()
         _error.value = null
@@ -54,44 +52,40 @@ class ChatViewModel : ViewModel() {
                     startPolling(current)
                     return@addSnapshotListener
                 }
-                if (snapshot != null) {
-                    if (snapshot.metadata.isFromCache &&
-                        (_chats.value.isNotEmpty() || snapshot.documents.isEmpty())) return@addSnapshotListener
-                    val chats = snapshot.documents.mapNotNull { doc ->
-                        runCatching { doc.toObject(Chat::class.java)?.copy(id = doc.id) }.getOrNull()
-                    }
-                    if (!snapshot.metadata.isFromCache) snapshotRevision++
-                    _chats.value = MessageTimeline.orderedChats(chats, username)
-                    _loading.value = false
-                    _error.value = null
-                }
+                // Firestore avisa de cambios. El REST aplica ActiveUser y no usa
+                // caché local que pueda volver a mostrar conversaciones ocultas.
+                if (snapshot != null && !snapshot.metadata.isFromCache) refreshChats()
             }
     }
 
     fun refreshChats() {
         val user = username ?: return
-        if (request?.isActive == true) return
+        if (request?.isActive == true) {
+            refreshPending = true
+            return
+        }
         val current = generation
-        val revision = snapshotRevision
         _loading.value = _chats.value.isEmpty()
         _error.value = null
         request = viewModelScope.launch {
-            try {
-                val chats = repository.getChats(user)
-                // No sobrescribir una actualización en vivo con una respuesta HTTP anterior.
-                if (current == generation && revision == snapshotRevision) {
-                    _chats.value = MessageTimeline.orderedChats(chats, user)
-                    _error.value = null
+            do {
+                refreshPending = false
+                try {
+                    val chats = repository.getChats(user)
+                    if (current == generation) {
+                        _chats.value = MessageTimeline.orderedChats(chats, user)
+                        _error.value = null
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    if (current == generation) {
+                        _error.value = "No se pudieron cargar los chats. Revisa tu conexión e intenta de nuevo."
+                    }
+                } finally {
+                    if (current == generation) _loading.value = false
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                if (current == generation && revision == snapshotRevision) {
-                    _error.value = "No se pudieron cargar los chats. Revisa tu conexión e intenta de nuevo."
-                }
-            } finally {
-                if (current == generation) _loading.value = false
-            }
+            } while (refreshPending && current == generation)
         }
     }
 
@@ -110,8 +104,11 @@ class ChatViewModel : ViewModel() {
         listener?.remove()
         listener = null
         request?.cancel()
+        request = null
         polling?.cancel()
+        polling = null
         username = null
+        refreshPending = false
         _loading.value = false
     }
 

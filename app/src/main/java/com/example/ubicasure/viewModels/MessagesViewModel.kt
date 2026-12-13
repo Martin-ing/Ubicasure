@@ -6,6 +6,8 @@ import com.example.ubicasure.models.Message
 import com.example.ubicasure.models.MessageTimeline
 import com.example.ubicasure.api.MessagesApiService
 import com.example.ubicasure.api.MessageRequest
+import com.example.ubicasure.api.ChatVisibilityRequest
+import com.example.ubicasure.auth.FirebaseTokenProvider
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CancellationException
@@ -51,8 +53,8 @@ class MessagesViewModel : ViewModel() {
     val errorMsg: StateFlow<String?> = _errorMsg
     private val _isSending = MutableStateFlow(false)
     val isSending: StateFlow<Boolean> = _isSending
-    private val _isDeleting = MutableStateFlow(false)
-    val isDeleting: StateFlow<Boolean> = _isDeleting
+    private val _isHiding = MutableStateFlow(false)
+    val isHiding: StateFlow<Boolean> = _isHiding
 
     fun loadMessages(chatId: String) {
         stopListening()
@@ -115,7 +117,7 @@ class MessagesViewModel : ViewModel() {
         _errorMsg.value = null
         historyRequest = viewModelScope.launch {
             try {
-                val messages = api.getMessagesByChat(chatId)
+                val messages = api.getMessagesByChat(FirebaseTokenProvider.getAuthorizationHeader(), chatId)
                 if (current == generation && revision == snapshotRevision) publish(messages)
             } catch (error: CancellationException) {
                 throw error
@@ -148,13 +150,14 @@ class MessagesViewModel : ViewModel() {
         onSuccess: () -> Unit, onError: (String) -> Unit) {
         if (text.isBlank()) return
         send(chatId, onSuccess, onError) {
-            api.sendMessage(MessageRequest(chatId, sender, senderName.trim().ifBlank { sender }, data = text.trim()))
+            api.sendMessage(FirebaseTokenProvider.getAuthorizationHeader(),
+                MessageRequest(chatId, sender, senderName.trim().ifBlank { sender }, data = text.trim()))
         }
     }
 
     fun sendImage(chatId: String, sender: String, senderName: String, imageFile: File,
         onSuccess: () -> Unit, onError: (String) -> Unit, mimeType: String = "image/jpeg") {
-        if (_isSending.value || _isDeleting.value) {
+        if (_isSending.value || _isHiding.value) {
             imageFile.delete()
             return
         }
@@ -162,14 +165,14 @@ class MessagesViewModel : ViewModel() {
             val image = MultipartBody.Part.createFormData("data", imageFile.name,
                 imageFile.asRequestBody(mimeType.toMediaType()))
             fun part(value: String) = value.toRequestBody("text/plain".toMediaType())
-            api.sendImageMessage(image, part(chatId), part(sender),
+            api.sendImageMessage(FirebaseTokenProvider.getAuthorizationHeader(), image, part(chatId), part(sender),
                 part(senderName.trim().ifBlank { sender }), part("Imagen"), part("right"))
         }
     }
 
     private fun send(chatId: String, onSuccess: () -> Unit, onError: (String) -> Unit,
         cleanup: () -> Unit = {}, action: suspend () -> Message) {
-        if (_isSending.value || _isDeleting.value) return
+        if (_isSending.value || _isHiding.value) return
         _isSending.value = true
         viewModelScope.launch {
             try {
@@ -194,12 +197,12 @@ class MessagesViewModel : ViewModel() {
         }
     }
 
-    fun deleteChat(chatId: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
-        if (_isDeleting.value || _isSending.value) return
-        _isDeleting.value = true
+    fun hideChat(chatId: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        if (_isHiding.value || _isSending.value) return
+        _isHiding.value = true
         viewModelScope.launch {
             try {
-                api.deleteChat(chatId).close()
+                api.setVisibility(FirebaseTokenProvider.getAuthorizationHeader(), chatId, ChatVisibilityRequest(false)).close()
                 stopListening()
                 onSuccess()
             } catch (error: CancellationException) {
@@ -208,11 +211,11 @@ class MessagesViewModel : ViewModel() {
                 if (error.code() == 404) {
                     stopListening()
                     onSuccess()
-                } else onError("No se pudo eliminar el chat. Intenta de nuevo.")
+                } else onError("No se pudo ocultar el chat. Intenta de nuevo.")
             } catch (_: Exception) {
-                onError("No se pudo eliminar el chat. Revisa tu conexión.")
+                onError("No se pudo ocultar el chat. Revisa tu conexión.")
             } finally {
-                _isDeleting.value = false
+                _isHiding.value = false
             }
         }
     }

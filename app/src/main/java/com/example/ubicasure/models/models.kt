@@ -17,7 +17,10 @@ data class Station(
     val stationId: Long? = null,
     val canStartChat: Boolean? = null,
     val chatAvailabilityError: String? = null
-)
+) {
+    val isRegistered: Boolean
+        get() = (stationId ?: 0L) > 0L
+}
 
 data class Location(
     val lat: Double,

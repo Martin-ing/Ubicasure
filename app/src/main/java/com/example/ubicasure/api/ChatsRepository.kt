@@ -2,29 +2,26 @@ package com.example.ubicasure.api
 
 import com.example.ubicasure.models.Chat
 import com.example.ubicasure.models.ChatRequest
-import com.example.ubicasure.models.MessageTimeline
 import com.example.ubicasure.models.Station
+import com.example.ubicasure.auth.FirebaseTokenProvider
 import okhttp3.OkHttpClient
 import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
-import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
 interface ChatApiService {
     @GET("chats/getByUsername/{username}")
-    suspend fun getChatsByUsername(@Path("username") username: String): List<Chat>
-
-    @GET("chats/getByBothUsers/{user1}/{user2}")
-    suspend fun getChatByBothUsers(@Path("user1") user1: String, @Path("user2") user2: String,
-        @Query("stationId") stationId: Long): Chat
+    suspend fun getChatsByUsername(@Header("Authorization") authorization: String,
+        @Path("username") username: String): List<Chat>
 
     @POST("chats/")
-    suspend fun createChat(@Body body: ChatRequest): Chat
+    suspend fun createChat(@Header("Authorization") authorization: String, @Body body: ChatRequest): Chat
 }
 
 class ChatsRepository(
@@ -39,7 +36,8 @@ class ChatsRepository(
         .create(ChatApiService::class.java)
 
     suspend fun getChats(username: String): List<Chat> = try {
-        api.getChatsByUsername(username)
+        api.getChatsByUsername(FirebaseTokenProvider.getAuthorizationHeader(), username)
+            .filter { it.activeUser != false }
     } catch (error: HttpException) {
         if (error.code() == 404) emptyList() else throw error
     }
@@ -49,19 +47,9 @@ class ChatsRepository(
         require(station.canStartChat == true && stationId != null && stationId in 1L..4294967295L) {
             "Esta estación todavía no tiene el chat habilitado."
         }
-        // El ID permite reutilizar el chat aunque el nombre de Google o de MySQL haya cambiado.
-        val existing = MessageTimeline.orderedChats(getChats(sender), sender)
-            .firstOrNull { it.stationId == stationId }
-        if (existing != null) return existing
-
-        // Conservar el filtro de estación para recuperar los documentos antiguos sin stationId.
-        val legacy = try {
-            api.getChatByBothUsers(sender, station.name, stationId)
-        } catch (error: HttpException) {
-            if (error.code() == 404) null else throw error
-        }
-        if (legacy != null) return legacy
-        return api.createChat(ChatRequest(sender, stationId,
+        // POST reutiliza el mismo historial y reactiva ActiveUser si estaba oculto.
+        // La búsqueda por ambos usuarios no reactiva la conversación.
+        return api.createChat(FirebaseTokenProvider.getAuthorizationHeader(), ChatRequest(sender, stationId,
             senderName?.trim()?.takeIf { it.isNotEmpty() && it != sender }))
             .also { check(it.id.isNotBlank()) { "El servidor no devolvió el identificador del chat." } }
     }

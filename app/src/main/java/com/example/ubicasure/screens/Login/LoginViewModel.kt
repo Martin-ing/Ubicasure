@@ -55,13 +55,38 @@ class LoginViewModel : ViewModel() {
     private val _context = MutableStateFlow<Context?>(null)
     val context: StateFlow<Context?> = _context
 
+    private val _sessionReady = MutableStateFlow(false)
+    val sessionReady: StateFlow<Boolean> = _sessionReady
+    private var initialAuthListener: FirebaseAuth.AuthStateListener? = null
+
     fun setContext(cont: Context) {
+        if (::prefs.isInitialized) return
         _context.value = cont.applicationContext
         prefs = cont.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        val usuarioGuardado = prefs.getString(KEY_USUARIO, "sin usuario") ?: "sin usuario"
-        _usuario.value = usuarioGuardado
-        _userProfile.value = loadStoredUserProfile()
+        // Esperar el primer estado de Firebase antes de construir la navegación.
+        // Restaurar el perfil local no requiere una consulta de red.
+        val listener = object : FirebaseAuth.AuthStateListener {
+            override fun onAuthStateChanged(firebaseAuth: FirebaseAuth) {
+                firebaseAuth.removeAuthStateListener(this)
+                initialAuthListener = null
+                val user = firebaseAuth.currentUser
+                val profile = loadStoredUserProfile()?.takeIf {
+                    user != null && it.email.equals(user.email, ignoreCase = true) &&
+                        (it.firebaseUid.isBlank() || it.firebaseUid == user.uid)
+                }
+                _userProfile.value = profile
+                _usuario.value = profile?.email ?: "sin usuario"
+                _sessionReady.value = true
+            }
+        }
+        initialAuthListener = listener
+        auth.addAuthStateListener(listener)
+    }
+
+    override fun onCleared() {
+        initialAuthListener?.let(auth::removeAuthStateListener)
+        super.onCleared()
     }
 
     fun signInAuth(

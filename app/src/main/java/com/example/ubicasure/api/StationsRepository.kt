@@ -4,6 +4,10 @@ import com.example.ubicasure.models.Station
 import com.example.ubicasure.models.StationResponseParser
 import com.example.ubicasure.models.StationRegistration
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,6 +30,30 @@ class StationRepository(
         if (!response.isSuccessful) throw StationHttpException(response.code)
         if (!response.bodyWasReadable) throw IOException("No se pudo leer la lista de estaciones.")
         return StationResponseParser.parseNearby(response.body)
+    }
+
+    /** Compatibilidad con el backend que todavía no incluye el registro en GET /stations. */
+    suspend fun resolveRegistrations(
+        markers: List<Station>,
+        onResolved: (String, StationRegistration) -> Unit
+    ) = coroutineScope {
+        val requests = Semaphore(4)
+        markers.filter { it.stationId == null && it.canStartChat == null }
+            .mapNotNull { it.place_id?.takeIf(String::isNotBlank) }
+            .distinct()
+            .forEach { placeId ->
+                launch {
+                    requests.withPermit {
+                        try {
+                            onResolved(placeId, getRegistration(placeId))
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            // Los marcadores siguen disponibles aunque no se pueda verificar su registro.
+                        }
+                    }
+                }
+            }
     }
 
     suspend fun getDetails(marker: Station): Station {

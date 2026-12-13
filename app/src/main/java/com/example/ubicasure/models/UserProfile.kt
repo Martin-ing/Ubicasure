@@ -7,5 +7,6 @@ data class UserProfile(
     val phone: String = "",
     val birthDate: String = "",
     val bloodType: String = "",
-    val telegramUsername: String? = null
+    val telegramUsername: String? = null,
+    val reliability: Int? = null
 )

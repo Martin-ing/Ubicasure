@@ -244,12 +244,6 @@ fun SettingsScreen(
                     onClick = {
                         showLogoutDialog = false
                         signOut()
-                        navController.navigate("login") {
-                            popUpTo("map") {
-                                inclusive = true
-                            }
-                            launchSingleTop = true
-                        }
                     }
                 ) {
                     Text(

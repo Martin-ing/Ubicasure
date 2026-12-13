@@ -17,6 +17,7 @@ import com.example.ubicasure.api.StationRepository
 import com.example.ubicasure.api.ChatsRepository
 import com.example.ubicasure.navigation.ChatNavigation
 import com.example.ubicasure.api.SharedPreferencesAlertCooldownStore
+import com.example.ubicasure.api.UserProfileRepository
 import com.google.firebase.auth.FirebaseAuth
 import com.example.ubicasure.models.AlertResponse
 import kotlinx.coroutines.Dispatchers
@@ -73,10 +74,22 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val lastAlertResult = analysisController.state
     private val detailsController = StationDetailsController(viewModelScope, repository::getDetails)
     val stationDetails = detailsController.state
+    private val userProfiles = UserProfileRepository()
+    private val chatAccessController = UserChatAccessController(viewModelScope) {
+        userProfiles.currentProfile().reliability
+    }
+    val chatAccess = chatAccessController.state
 
-    fun selectStation(station: Station) = detailsController.select(station)
+    fun selectStation(station: Station) {
+        detailsController.select(station)
+        chatAccessController.refresh()
+    }
     fun retryStationDetails() = detailsController.retry()
-    fun dismissStationDetails() = detailsController.dismiss()
+    fun refreshChatAccess() = chatAccessController.refresh()
+    fun dismissStationDetails() {
+        detailsController.dismiss()
+        chatAccessController.clear()
+    }
 
     private val _alertState = MutableStateFlow<AlertSendState>(AlertSendState.Idle)
     val alertState: StateFlow<AlertSendState> = _alertState
@@ -111,10 +124,22 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (_: Exception) {
                 _stationsError.value = "No se pudieron cargar las estaciones. Revisa tu conexión."
+                return@launch
             } finally {
                 if (current == stationsGeneration) {
                     _isLoading.value = false
                     _stationsLoadVersion.value += 1
+                }
+            }
+            if (current != stationsGeneration) return@launch
+            repository.resolveRegistrations(_stations.value) { placeId, registration ->
+                if (current == stationsGeneration) {
+                    _stations.value = _stations.value.map { station ->
+                        if (station.place_id == placeId) station.copy(
+                            stationId = registration.stationId,
+                            canStartChat = registration.canStartChat
+                        ) else station
+                    }
                 }
             }
         }
@@ -241,6 +266,14 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _chatStarting.value = true
         viewModelScope.launch {
             try {
+                if (!chatAccessController.verify()) {
+                    onError(when (val access = chatAccess.value) {
+                        UserChatAccessState.LowReliability -> "El inicio de chats no está disponible con confiabilidad baja."
+                        is UserChatAccessState.Unavailable -> access.message
+                        else -> "No se pudo comprobar tu acceso al chat. Intenta de nuevo."
+                    })
+                    return@launch
+                }
                 val chat = chatsRepository.findOrCreate(sender, senderName, station)
                 check(chat.id.isNotBlank()) { "No se pudo obtener el chat." }
                 onSuccess()

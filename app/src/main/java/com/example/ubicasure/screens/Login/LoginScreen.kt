@@ -21,10 +21,6 @@ fun LoginScreen(
     var email    by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
-    LaunchedEffect(Unit) {
-        viewModel.setContext(context)
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -42,10 +38,9 @@ fun LoginScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
 
-        TextField(
+        PasswordTextField(
             value = password,
             onValueChange = { password = it },
-            label = { Text("Contraseña") },
             modifier = Modifier.fillMaxWidth()
         )
 

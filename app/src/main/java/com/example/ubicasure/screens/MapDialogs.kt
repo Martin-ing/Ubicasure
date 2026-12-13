@@ -30,6 +30,7 @@ import com.example.ubicasure.viewModels.AlertResultState
 import com.example.ubicasure.viewModels.AlertAnalysisState
 import com.example.ubicasure.viewModels.StationDetailsState
 import com.example.ubicasure.viewModels.formatAlertCooldown
+import com.example.ubicasure.viewModels.UserChatAccessState
 
 @Composable
 internal fun StationDetailsDialog(
@@ -37,7 +38,9 @@ internal fun StationDetailsDialog(
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
     onStartChat: (Station) -> Unit,
-    chatStarting: Boolean = false
+    chatStarting: Boolean = false,
+    chatAccess: UserChatAccessState = UserChatAccessState.Checking,
+    onRetryChatAccess: () -> Unit = {}
 ) {
     val station = when (state) {
         is StationDetailsState.Loading -> state.marker
@@ -148,11 +151,32 @@ internal fun StationDetailsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (station.canStartChat == true) {
+                        when (chatAccess) {
+                            UserChatAccessState.Checking -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Text("Comprobando acceso al chat...", style = MaterialTheme.typography.bodySmall)
+                            }
+                            UserChatAccessState.LowReliability -> Text(
+                                "El inicio de chats no está disponible mientras tu confiabilidad sea baja.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            is UserChatAccessState.Unavailable -> {
+                                Text(chatAccess.message, style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = onRetryChatAccess, enabled = !chatStarting) { Text("Reintentar") }
+                            }
+                            UserChatAccessState.Allowed -> Unit
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
-            if (state is StationDetailsState.Loaded && station.canStartChat == true && station.stationId != null) {
+            if (state is StationDetailsState.Loaded && station.canStartChat == true && station.stationId != null &&
+                chatAccess is UserChatAccessState.Allowed) {
                 Button(onClick = { onStartChat(station) }, enabled = !chatStarting) {
                     Icon(Icons.Default.ChatBubble, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))

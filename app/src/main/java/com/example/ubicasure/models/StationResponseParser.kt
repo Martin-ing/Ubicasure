@@ -56,8 +56,13 @@ object StationResponseParser {
             val item = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             val name = item.text("name") ?: return@mapNotNull null
             val position = location(item.get("location")) ?: return@mapNotNull null
+            val stationId = item.get("stationId")
+                ?.takeIf { it.isJsonPrimitive }?.asString?.toLongOrNull()
+                ?.takeIf { it in 1L..4294967295L }
             Station(name = name, location = position, type = item.text("type") ?: type,
-                place_id = item.text("place_id"))
+                place_id = item.text("place_id"), stationId = stationId,
+                canStartChat = item.get("canStartChat")
+                    ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean)
         }.orEmpty()
 
     private fun location(value: JsonElement?): Location? {

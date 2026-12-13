@@ -84,11 +84,9 @@ fun RegisterScreen(
                 modifier = Modifier.fillMaxWidth(0.9f)
             )
             Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
+            PasswordTextField(
                 value = viewModel.password,
                 onValueChange = { viewModel.password = it },
-                label = { Text("Contraseña") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth(0.9f)
             )
             Spacer(modifier = Modifier.height(16.dp))

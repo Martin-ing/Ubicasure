@@ -1,6 +1,8 @@
 package com.example.ubicasure.screens
 
+import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +24,8 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,16 +38,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.rememberAsyncImagePainter
+import com.example.ubicasure.live.LIVE_HEIGHT
+import com.example.ubicasure.live.LIVE_WIDTH
+import com.example.ubicasure.live.LiveCameraPhase
+import com.example.ubicasure.live.LiveCameraPublisher
+import com.example.ubicasure.live.LivePreview
 import com.example.ubicasure.models.Message
 import com.example.ubicasure.models.MessageTimeline
 import com.example.ubicasure.viewModels.MessagesViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.webrtc.SurfaceViewRenderer
 import java.io.File
 import java.io.IOException
 
@@ -61,7 +76,18 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     var positioned by remember(chatId) { mutableStateOf(false) }
-    val messages by viewModel.messages.collectAsState()
+    val publisher = remember(chatId, context) { LiveCameraPublisher(context, chatId) }
+    val live by publisher.state.collectAsState()
+    val cameraLifecycle = lifecycle ?: LocalLifecycleOwner.current.lifecycle
+    val history by viewModel.messages.collectAsState()
+    val liveMessage = live.message
+    val messages = remember(history, liveMessage) {
+        if (liveMessage == null) history
+        else if (history.none { it.id == liveMessage.id }) MessageTimeline.ordered(history + liveMessage)
+        else if (liveMessage.transmissionStatus == "finalizada") {
+            history.map { if (it.id == liveMessage.id && it.transmissionStatus == "activa") liveMessage else it }
+        } else history
+    }
     val isLoading by viewModel.isLoading.collectAsState()
     val errorMsg by viewModel.errorMsg.collectAsState()
     val isSending by viewModel.isSending.collectAsState()
@@ -74,7 +100,32 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
 
     ChatUpdatesEffect(chatId, lifecycle, { viewModel.loadMessages(chatId) }, viewModel::stopListening)
 
+    DisposableEffect(publisher) { onDispose { publisher.close() } }
+    DisposableEffect(publisher, cameraLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) publisher.stop()
+        }
+        cameraLifecycle.addObserver(observer)
+        onDispose { cameraLifecycle.removeObserver(observer) }
+    }
+
     fun showError(message: String) { scope.launch { snackbar.showSnackbar(message) } }
+    LaunchedEffect(live.error) {
+        live.error?.let { error ->
+            showError(error)
+            publisher.clearError()
+        }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) showError("Permite el acceso a la cámara para transmitir en el chat.")
+        else if (cameraLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) publisher.start()
+    }
+    fun toggleCamera() {
+        if (live.phase != LiveCameraPhase.IDLE) publisher.stop()
+        else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            publisher.start()
+        } else cameraPermission.launch(Manifest.permission.CAMERA)
+    }
     fun sendText() {
         if (messageText.isBlank() || busy) return
         val draft = messageText
@@ -112,7 +163,15 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Regresar") }
                 },
                 actions = {
-                    IconButton(onClick = { showHide = true }, enabled = !busy) {
+                    val transmitting = live.phase != LiveCameraPhase.IDLE
+                    IconButton(onClick = ::toggleCamera, enabled = !isHiding) {
+                        Icon(
+                            if (transmitting) Icons.Default.Stop else Icons.Default.Videocam,
+                            contentDescription = if (transmitting) "Finalizar transmisión" else "Compartir cámara",
+                            tint = if (transmitting) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = { showHide = true }, enabled = !busy && live.phase != LiveCameraPhase.STARTING) {
                         Icon(Icons.Default.VisibilityOff, contentDescription = "Ocultar chat",
                             tint = MaterialTheme.colorScheme.error)
                     }
@@ -197,8 +256,9 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
                                 }
                             }
                         }
+                        val preview = live.preview.takeIf { message.id == liveMessage?.id }
                         MessageBubble(message, isMine = message.sender == usuario,
-                            onImageClick = { expandedImage = it })
+                            onImageClick = { expandedImage = it }, preview = preview, phase = live.phase)
                     }
                 }
             }
@@ -262,6 +322,7 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
         text = { Text("Se ocultará solo de tu lista. El historial se conserva y la estación mantiene su conversación. Volverá a aparecer si recibes un mensaje o vuelves a iniciar el chat con esta estación.") },
         confirmButton = {
             TextButton(onClick = {
+                publisher.stop()
                 viewModel.hideChat(chatId, onSuccess = onBack,
                     onError = { showHide = false; showError(it) })
             }, enabled = !isHiding) {
@@ -273,7 +334,9 @@ fun MessagesScreen(chatId: String, usuario: String, senderName: String, onBack: 
 }
 
 @Composable
-private fun MessageBubble(message: Message, isMine: Boolean, onImageClick: (String) -> Unit) {
+private fun MessageBubble(
+    message: Message, isMine: Boolean, onImageClick: (String) -> Unit, preview: LivePreview?, phase: LiveCameraPhase
+) {
     val colors = MaterialTheme.colorScheme
     val textColor = if (isMine) colors.onPrimaryContainer else colors.onSurface
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
@@ -284,13 +347,48 @@ private fun MessageBubble(message: Message, isMine: Boolean, onImageClick: (Stri
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!isMine && message.senderName.isNotBlank()) Text(message.senderName,
                     color = colors.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                if (message.type.equals("Imagen", ignoreCase = true)) Image(rememberAsyncImagePainter(message.data),
-                    contentDescription = "Abrir imagen", modifier = Modifier.width(260.dp).heightIn(min = 100.dp, max = 250.dp)
-                        .clip(RoundedCornerShape(10.dp)).clickable { onImageClick(message.data) }, contentScale = ContentScale.Crop)
-                else SelectionContainer { Text(message.data, color = textColor, style = MaterialTheme.typography.bodyMedium) }
+                when {
+                    message.isTransmission -> TransmissionContent(message, preview, phase, textColor)
+                    message.type.equals("Imagen", ignoreCase = true) -> Image(rememberAsyncImagePainter(message.data),
+                        contentDescription = "Abrir imagen", modifier = Modifier.width(260.dp).heightIn(min = 100.dp, max = 250.dp)
+                            .clip(RoundedCornerShape(10.dp)).clickable { onImageClick(message.data) }, contentScale = ContentScale.Crop)
+                    else -> SelectionContainer { Text(message.data, color = textColor, style = MaterialTheme.typography.bodyMedium) }
+                }
                 Text(MessageTimeline.timeLabel(message.timestamp), modifier = Modifier.align(Alignment.End),
                     color = textColor.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
             }
         }
     }
+}
+
+@Composable
+private fun TransmissionContent(
+    message: Message, preview: LivePreview?, phase: LiveCameraPhase, color: androidx.compose.ui.graphics.Color
+) {
+    var expired by remember(message.transmissionExpiresAt) { mutableStateOf(false) }
+    LaunchedEffect(message.transmissionExpiresAt, message.transmissionStatus, preview) {
+        val expiresAt = message.transmissionExpiresAt
+        if (preview == null && message.transmissionStatus == "activa" && expiresAt != null) {
+            delay((expiresAt - System.currentTimeMillis()).coerceAtLeast(0))
+            expired = true
+        }
+    }
+    if (preview != null && message.transmissionStatus == "activa") {
+        key(preview) {
+            AndroidView(
+                factory = { context -> SurfaceViewRenderer(context).also(preview::attach) },
+                modifier = Modifier.width(264.dp).aspectRatio(LIVE_WIDTH.toFloat() / LIVE_HEIGHT)
+                    .clip(RoundedCornerShape(10.dp)),
+                onRelease = preview::detach
+            )
+        }
+    }
+    val status = when {
+        message.transmissionStatus != "activa" -> "Transmisión finalizada"
+        preview == null -> if (expired) "Transmisión finalizada" else "Transmisión en vivo"
+        phase == LiveCameraPhase.WAITING_FOR_VIEWER -> "Esperando a la estación"
+        phase == LiveCameraPhase.CONNECTING -> "Conectando con la estación…"
+        else -> "Transmisión en vivo"
+    }
+    Text(status, color = color, style = MaterialTheme.typography.bodyMedium)
 }

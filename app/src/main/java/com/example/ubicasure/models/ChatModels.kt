@@ -43,8 +43,13 @@ data class Message(
     val type: String = "",
     val position: String = "",
     // El backend actual lo entrega en lastMessage. Los mensajes usan el sufijo del ID.
-    val sequence: Long? = null
-)
+    val sequence: Long? = null,
+    val transmissionStatus: String? = null,
+    val transmissionExpiresAt: Long? = null
+) {
+    val isTransmission: Boolean
+        get() = type.equals("transmision", ignoreCase = true)
+}
 
 data class ChatRequest(
     val sender: String,

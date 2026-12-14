@@ -4,6 +4,7 @@ import com.example.ubicasure.models.AlertResponse
 import com.example.ubicasure.models.AlertResponseParser
 import com.example.ubicasure.models.AlertAnalysisResponse
 import com.example.ubicasure.models.AlertAnalysisResponseParser
+import kotlinx.coroutines.delay
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -18,6 +19,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class AlertImageAttachment(val file: File, val mimeType: String)
+
+data class ActiveAlert(val receipt: AlertResponse, val analysis: AlertAnalysisResponse?)
 
 class AlertHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
 
@@ -77,6 +80,29 @@ class AlertsRepository(
         return AlertResponseParser.parse(response.body, image != null)
     }
 
+    suspend fun getActiveAlert(authorization: String): ActiveAlert? {
+        val url = endpoint.toHttpUrl().newBuilder().addPathSegment("active").build()
+        val request = Request.Builder().url(url).header("Authorization", authorization).build()
+        val response = client.newCall(request).awaitTextResponse()
+        if (response.code == 204) return null
+        if (!response.isSuccessful) throw AlertHttpException(response.code)
+
+        val receipt = AlertResponseParser.parse(response.body, imageWasAttached = false)
+        val id = receipt.alertId
+        if (!response.bodyWasReadable || !receipt.responseWasReadable || id == null || id <= 0 ||
+            receipt.activeRemainingMillis == null) {
+            throw IOException("No se pudo leer la última alerta.")
+        }
+        val analysis = receipt.analysis?.takeIf { it.isJsonArray && it.asJsonArray.size() > 0 }?.let {
+            AlertAnalysisResponseParser.parse(response.body).also { result ->
+                if (!result.responseWasReadable || result.alertId != id) {
+                    throw IOException("No se pudo leer el análisis guardado.")
+                }
+            }
+        }
+        return ActiveAlert(receipt, analysis)
+    }
+
     suspend fun analyzeAlert(authorization: String, alertId: Long): AlertAnalysisResponse {
         require(alertId > 0)
         val payload = "{}".toRequestBody("application/json".toMediaType())
@@ -91,14 +117,21 @@ class AlertsRepository(
             .addPathSegment("analyze").build()
         val request = Request.Builder().url(url).header("Authorization", authorization)
             .post(oneShotBody).build()
-        val response = client.newCall(request).awaitTextResponse()
-        // El backend devuelve 502 con analysis, errors, tips y notification si fallan todas las imágenes.
-        if (!response.isSuccessful && response.code != 502) throw AlertHttpException(response.code)
-        val result = AlertAnalysisResponseParser.parse(response.body, response.code)
-        if (!response.bodyWasReadable || !result.responseWasReadable || result.alertId != alertId) {
-            if (!response.isSuccessful) throw AlertHttpException(response.code)
-            throw IOException("No se pudo leer el resultado del análisis de esta alerta.")
+        while (true) {
+            val response = client.newCall(request).awaitTextResponse()
+            if (response.code == 202) {
+                // El backend ya está procesando esta alerta. Puede devolver el resultado en la próxima consulta.
+                delay(3_000)
+                continue
+            }
+            // El backend devuelve 502 con un resultado estructurado si fallan todas las imágenes.
+            if (!response.isSuccessful && response.code != 502) throw AlertHttpException(response.code)
+            val result = AlertAnalysisResponseParser.parse(response.body, response.code)
+            if (!response.bodyWasReadable || !result.responseWasReadable || result.alertId != alertId) {
+                if (!response.isSuccessful) throw AlertHttpException(response.code)
+                throw IOException("No se pudo leer el resultado del análisis de esta alerta.")
+            }
+            return result
         }
-        return result
     }
 }

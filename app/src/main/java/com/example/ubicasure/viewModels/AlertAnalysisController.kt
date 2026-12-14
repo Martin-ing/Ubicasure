@@ -5,6 +5,7 @@ import com.example.ubicasure.models.AlertAnalysisResponse
 import com.example.ubicasure.models.AlertResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -27,12 +28,19 @@ class AlertAnalysisController(
 ) {
     private val _state = MutableStateFlow<AlertResultState?>(null)
     val state: StateFlow<AlertResultState?> = _state
-    private val phases = mutableMapOf<Long, AlertAnalysisState>()
-    private val started = mutableSetOf<Long>()
+    private var analysisJob: Job? = null
 
-    fun onAlertRegistered(receipt: AlertResponse) {
+    fun onAlertRegistered(receipt: AlertResponse) = restore(receipt, null)
+
+    fun restore(receipt: AlertResponse, savedAnalysis: AlertAnalysisResponse?) {
         val id = receipt.alertId?.takeIf { it > 0 }
-        val initial = id?.let { phases[it] } ?: when {
+        val previous = _state.value
+        if (savedAnalysis == null && id != null && previous?.receipt?.alertId == id &&
+            (analysisJob?.isActive == true || previous.analysis is AlertAnalysisState.Complete)) return
+
+        analysisJob?.cancel()
+        val initial = when {
+            savedAnalysis != null -> AlertAnalysisState.Complete(savedAnalysis)
             receipt.hasAnalysis -> AlertAnalysisState.Complete(AlertAnalysisResponse(id, receipt.analysis))
             receipt.analysisRequired == true && id != null -> AlertAnalysisState.Queued
             receipt.analysisRequired == true -> AlertAnalysisState.Unavailable(
@@ -45,10 +53,9 @@ class AlertAnalysisController(
             )
         }
         _state.value = AlertResultState(receipt, initial)
-        if (id != null) phases[id] = initial
-        if (id == null || initial !is AlertAnalysisState.Queued || !started.add(id)) return
+        if (id == null || initial !is AlertAnalysisState.Queued) return
 
-        scope.launch {
+        analysisJob = scope.launch {
             // Publicar la confirmación antes de iniciar la segunda solicitud.
             yield()
             update(id, AlertAnalysisState.Running)
@@ -69,8 +76,13 @@ class AlertAnalysisController(
         }
     }
 
+    fun clear() {
+        analysisJob?.cancel()
+        analysisJob = null
+        _state.value = null
+    }
+
     private fun update(id: Long, phase: AlertAnalysisState) {
-        phases[id] = phase
         val current = _state.value ?: return
         // Un resultado anterior no debe reemplazar una alerta enviada después.
         if (current.receipt.alertId == id) _state.value = current.copy(analysis = phase)

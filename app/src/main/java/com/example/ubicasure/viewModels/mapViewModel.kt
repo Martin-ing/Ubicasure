@@ -39,6 +39,8 @@ sealed class AlertSendState {
     data class Error(val message: String, val deliveryUncertain: Boolean = false) : AlertSendState()
 }
 
+enum class AlertRecoveryState { Idle, Loading, Unavailable }
+
 class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private val auth = FirebaseAuth.getInstance()
@@ -47,20 +49,6 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         elapsedNow = SystemClock::elapsedRealtime
     )
     val alertCooldownRemaining = cooldown.remaining
-    private val cooldownAuthListener = FirebaseAuth.AuthStateListener {
-        cooldown.setUser(it.currentUser?.uid)
-    }
-
-    init {
-        cooldown.setUser(auth.currentUser?.uid)
-        auth.addAuthStateListener(cooldownAuthListener)
-    }
-
-    fun refreshAlertCooldown() {
-        cooldown.setUser(auth.currentUser?.uid)
-        cooldown.remainingNow()
-    }
-
     override fun onCleared() {
         auth.removeAuthStateListener(cooldownAuthListener)
         super.onCleared()
@@ -93,6 +81,66 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _alertState = MutableStateFlow<AlertSendState>(AlertSendState.Idle)
     val alertState: StateFlow<AlertSendState> = _alertState
+
+    private val _alertRecovery = MutableStateFlow(AlertRecoveryState.Idle)
+    val alertRecovery: StateFlow<AlertRecoveryState> = _alertRecovery
+    private var alertUserId = auth.currentUser?.uid
+    private var recoveryJob: Job? = null
+    private var recoveryGeneration = 0
+    private var sendAlertJob: Job? = null
+    private val cooldownAuthListener = FirebaseAuth.AuthStateListener {
+        val uid = it.currentUser?.uid
+        if (uid != alertUserId) {
+            selectAlertUser(uid)
+            refreshLatestAlert()
+        }
+    }
+
+    init {
+        cooldown.setUser(alertUserId)
+        auth.addAuthStateListener(cooldownAuthListener)
+    }
+
+    private fun selectAlertUser(uid: String?) {
+        if (uid == alertUserId) return
+        alertUserId = uid
+        cancelAlertRecovery()
+        sendAlertJob?.cancel()
+        cooldown.setUser(uid)
+        analysisController.clear()
+        _alertState.value = AlertSendState.Idle
+    }
+
+    private fun cancelAlertRecovery() {
+        recoveryGeneration++
+        recoveryJob?.cancel()
+        _alertRecovery.value = AlertRecoveryState.Idle
+    }
+
+    fun refreshLatestAlert() {
+        val uid = auth.currentUser?.uid
+        selectAlertUser(uid)
+        cooldown.remainingNow()
+        if (uid == null || recoveryJob?.isActive == true || _alertState.value is AlertSendState.Sending) return
+
+        val generation = ++recoveryGeneration
+        _alertRecovery.value = AlertRecoveryState.Loading
+        recoveryJob = viewModelScope.launch {
+            try {
+                val latest = alertsRepository.getActiveAlert(FirebaseTokenProvider.getAuthorizationHeader())
+                if (generation != recoveryGeneration || uid != auth.currentUser?.uid) return@launch
+                if (latest != null) {
+                    cooldown.onAlertAccepted(uid, latest.receipt.activeRemainingMillis)
+                    analysisController.restore(latest.receipt, latest.analysis)
+                }
+                _alertRecovery.value = AlertRecoveryState.Idle
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (generation == recoveryGeneration) _alertRecovery.value = AlertRecoveryState.Unavailable
+            }
+        }
+    }
 
     private val chatsRepository = ChatsRepository()
     private val _chatStarting = MutableStateFlow(false)
@@ -155,7 +203,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             _alertState.value is AlertSendState.Success) return
 
         val senderUid = auth.currentUser?.uid
-        cooldown.setUser(senderUid)
+        selectAlertUser(senderUid)
         val remaining = cooldown.remainingNow()
         if (remaining > 0L) {
             _alertState.value = AlertSendState.Error(
@@ -170,8 +218,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val appContext = context.applicationContext
+        cancelAlertRecovery()
         _alertState.value = AlertSendState.Sending
-        viewModelScope.launch {
+        sendAlertJob = viewModelScope.launch {
             var attachment: AlertImageAttachment? = null
             var requestStarted = false
             try {
@@ -181,7 +230,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 val authorization = FirebaseTokenProvider.getAuthorizationHeader()
                 requestStarted = true
                 val response = alertsRepository.sendAlert(authorization, lat, lon, attachment)
-                senderUid?.let(cooldown::onAlertAccepted)
+                if (senderUid != auth.currentUser?.uid) return@launch
+                senderUid?.let { cooldown.onAlertAccepted(it, response.activeRemainingMillis) }
                 _alertState.value = AlertSendState.Success(response)
                 analysisController.onAlertRegistered(response)
             } catch (e: CancellationException) {
@@ -224,6 +274,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 // La imagen se transmite desde disco; no se carga entera en RAM.
                 attachment?.file?.delete()
+                if (senderUid == auth.currentUser?.uid &&
+                    (_alertState.value as? AlertSendState.Error)?.deliveryUncertain == true) {
+                    refreshLatestAlert()
+                }
             }
         }
     }

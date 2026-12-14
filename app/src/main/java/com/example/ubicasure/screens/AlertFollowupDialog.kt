@@ -11,12 +11,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ubicasure.tracking.TrackingViewerState
+import com.example.ubicasure.viewModels.AlertAnalysisState
+import com.example.ubicasure.viewModels.AlertRecoveryState
 import com.example.ubicasure.viewModels.AlertResultState
 
 @Composable
 internal fun AlertFollowupDialog(
     tracking: TrackingViewerState,
     result: AlertResultState?,
+    recovery: AlertRecoveryState,
+    onRefreshAnalysis: () -> Unit,
     initialTab: Int,
     justSent: Boolean,
     onDismiss: () -> Unit,
@@ -54,10 +58,22 @@ internal fun AlertFollowupDialog(
                                 TrackingMapPanel(tracking, onWatch, onStop, onRefresh, onCenter)
                             }
                         } else {
-                            if (result == null) {
-                                Text("Aquí aparecerán el análisis y los consejos de tu última alerta.")
-                            } else {
+                            if (result != null) {
                                 AlertResultContent(result)
+                            } else {
+                                Text(when (recovery) {
+                                    AlertRecoveryState.Loading -> "Recuperando el análisis de tu última alerta…"
+                                    AlertRecoveryState.Unavailable -> "No se pudo recuperar el análisis. Revisa tu conexión."
+                                    AlertRecoveryState.Idle -> "Aquí aparecerán el análisis y los consejos de tu última alerta."
+                                })
+                            }
+
+                            val analysis = result?.analysis
+                            val tipsUnavailable = (analysis as? AlertAnalysisState.Complete)
+                                ?.result?.tipsStatus == "unavailable"
+                            if (recovery != AlertRecoveryState.Loading &&
+                                (result == null || analysis is AlertAnalysisState.Unavailable || tipsUnavailable)) {
+                                OutlinedButton(onClick = onRefreshAnalysis) { Text("Volver a consultar") }
                             }
                         }
                     }

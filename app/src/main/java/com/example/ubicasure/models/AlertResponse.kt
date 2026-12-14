@@ -12,7 +12,8 @@ data class AlertResponse(
     val analysis: JsonElement? = null,
     val imageWasAttached: Boolean = false,
     val responseWasReadable: Boolean = true,
-    val analysisRequired: Boolean? = null
+    val analysisRequired: Boolean? = null,
+    val activeRemainingMillis: Long? = null
 ) {
     val hasAnalysis: Boolean
         get() = analysis.hasContent()
@@ -59,7 +60,8 @@ object AlertResponseParser {
             analysis = root.get("analysis")?.takeUnless { it.isJsonNull },
             imageWasAttached = imageWasAttached,
             analysisRequired = root.get("analysisRequired")
-                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+                ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean,
+            activeRemainingMillis = root.stringValue("activeRemainingMillis")?.toLongOrNull()
         )
     }
 

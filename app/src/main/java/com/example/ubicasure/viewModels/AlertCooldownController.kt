@@ -20,7 +20,7 @@ class AlertCooldownController(
     private val wallNow: () -> Long = System::currentTimeMillis,
     private val elapsedNow: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
-    companion object { const val DURATION_MILLIS = 20 * 60 * 1000L }
+    companion object { const val DURATION_MILLIS = 30 * 60 * 1000L }
 
     private val _remaining = MutableStateFlow(0L)
     val remaining: StateFlow<Long> = _remaining
@@ -41,15 +41,16 @@ class AlertCooldownController(
     }
 
     /** Solo se llama después de que POST /alerts haya respondido con éxito. */
-    fun onAlertAccepted(id: String) {
+    fun onAlertAccepted(id: String, activeRemainingMillis: Long? = null) {
+        val remaining = (activeRemainingMillis ?: DURATION_MILLIS).coerceIn(0L, DURATION_MILLIS)
         if (id == userId) {
             timer?.cancel()
-            untilElapsed = elapsedNow() + DURATION_MILLIS
+            untilElapsed = elapsedNow() + remaining
             remainingNow()
             startTimer()
         }
         // Un fallo del almacenamiento local no debe convertir un 2xx en un error de envío.
-        runCatching { store.writeUntil(id, wallNow() + DURATION_MILLIS) }
+        runCatching { store.writeUntil(id, wallNow() + remaining) }
     }
 
     fun remainingNow(): Long {

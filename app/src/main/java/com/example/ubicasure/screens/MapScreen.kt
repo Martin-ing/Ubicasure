@@ -27,6 +27,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.example.ubicasure.viewModels.AlertSendState
@@ -75,6 +77,7 @@ fun MapScreen(
     val alertState by viewModel.alertState.collectAsState()
     val cooldownRemaining by viewModel.alertCooldownRemaining.collectAsState()
     val lastAlertResult by viewModel.lastAlertResult.collectAsState()
+    val alertRecovery by viewModel.alertRecovery.collectAsState()
     val stationDetails by viewModel.stationDetails.collectAsState()
     val chatStarting by viewModel.chatStarting.collectAsState()
     val chatAccess by viewModel.chatAccess.collectAsState()
@@ -131,8 +134,11 @@ fun MapScreen(
             }
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshLatestAlert()
+    }
+
     LaunchedEffect(Unit) {
-        viewModel.refreshAlertCooldown()
         if (!locationPermissionState.status.isGranted) locationPermissionState.launchPermissionRequest()
     }
 
@@ -263,6 +269,7 @@ fun MapScreen(
                     FilledTonalButton(
                         onClick = {
                             followupTab = if (tracking.selected != null || tracking.available.isNotEmpty()) 0 else 1
+                            viewModel.refreshLatestAlert()
                             showAlertFollowup = true
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -352,6 +359,8 @@ fun MapScreen(
             AlertFollowupDialog(
                 tracking = tracking,
                 result = lastAlertResult,
+                recovery = alertRecovery,
+                onRefreshAnalysis = viewModel::refreshLatestAlert,
                 initialTab = followupTab,
                 justSent = alertState is AlertSendState.Success,
                 onDismiss = {
